@@ -15,7 +15,7 @@
     "whatsapp-web.js": "^1.34.7"
   },
   "overrides": {
-    "basic-ftp": "6.2.4",
+    "basic-ftp": "6.2.6",
     "unzipper": "0.12.4",
     "zod": "4.6.6",
     "glob": {
