@@ -16,7 +16,7 @@
   },
   "overrides": {
     "basic-ftp": "6.2.4",
-    "unzipper": "0.12.4",
+    "unzipper": "0.12.5",
     "zod": "4.6.6",
     "glob": {
       ".": "14.0.6",
