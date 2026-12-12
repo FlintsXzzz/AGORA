@@ -23,5 +23,12 @@ storage/
 # Large or local-only data
 nemotron-ocr-v2/
 *.log
+
+# Local SQLite databases (created by alembic from alembic.ini; never commit —
+# a populated one would contain tenant/user/transaction data)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
 .DS_Store
 build/
