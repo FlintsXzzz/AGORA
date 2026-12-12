@@ -18,9 +18,11 @@ from contextlib import asynccontextmanager
 # Memuat variabel environment
 load_dotenv()
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     yield
+
 
 app = FastAPI(title="AGORA AI Engine", lifespan=lifespan)
 
@@ -31,12 +33,12 @@ if not NVIDIA_API_KEY:
 # Endpoint standar NVIDIA NIM untuk model vision/multimodal
 NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 
+
 def normalize_ocr_payload(extracted_text: str) -> dict:
-    cleaned_text = re.sub(r'```(?:json)?\n?|```', '', extracted_text).strip()
+    cleaned_text = re.sub(r"```(?:json)?\n?|```", "", extracted_text).strip()
     try:
         parsed = json.loads(cleaned_text)
         if isinstance(parsed, dict):
-
             return parsed
     except Exception:
         pass
@@ -45,7 +47,7 @@ def normalize_ocr_payload(extracted_text: str) -> dict:
         "raw_text": extracted_text,
         "items": [],
         "total_amount": None,
-        "currency": "IDR"
+        "currency": "IDR",
     }
 
 
@@ -101,6 +103,15 @@ def normalize_integer_token(token: str) -> int | None:
     return int(value)
 
 
+# Digits with internal thousand/decimal separators of any group length
+# (e.g. "15000", "15.000", "1.234.567", "1.234,56"). The old subpattern
+# `\d+(?:[.,]\d{1,2})?` could not match thousand-grouped prices at all,
+# so grouped prices fell through to the loose token fallback and were
+# misparsed (e.g. "Kopi 2x15.000" -> quantity 1 @ 215000). Grouping vs
+# decimal semantics are decided by normalize_numeric_token.
+_PRICE_TOKEN = r"\d+(?:[.,]\d+)*"
+
+
 def fallback_parse_items(payload: dict) -> list[dict]:
     items = payload.get("items")
     if isinstance(items, list) and items:
@@ -149,10 +160,10 @@ def fallback_parse_items(payload: dict) -> list[dict]:
             continue
 
         patterns = [
-            r"^(?P<name>.+?)\s+(?P<qty>\d+)\s*(?:x|X|@|\*)\s*(?P<price>\d+(?:[.,]\d{1,2})?)$",
-            r"^(?P<name>.+?)\s+(?P<qty>\d+)\s+(?P<price>\d+(?:[.,]\d{1,2})?)$",
-            r"^(?P<name>.+?)\s+(?P<price>\d+(?:[.,]\d{1,2})?)\s*(?:x|X|@|\*)\s*(?P<qty>\d+)$",
-            r"^(?P<name>.+?)\s+(?P<price>\d+(?:[.,]\d{1,2})?)$",
+            rf"^(?P<name>.+?)\s+(?P<qty>\d+)\s*(?:x|X|@|\*)\s*(?P<price>{_PRICE_TOKEN})$",
+            rf"^(?P<name>.+?)\s+(?P<qty>\d+)\s+(?P<price>{_PRICE_TOKEN})$",
+            rf"^(?P<name>.+?)\s+(?P<price>{_PRICE_TOKEN})\s*(?:x|X|@|\*)\s*(?P<qty>\d+)$",
+            rf"^(?P<name>.+?)\s+(?P<price>{_PRICE_TOKEN})$",
         ]
 
         match = None
@@ -172,11 +183,13 @@ def fallback_parse_items(payload: dict) -> list[dict]:
                 continue
 
             if name and normalized_price is not None and normalized_price >= 0:
-                fallback_items.append({
-                    "item": name,
-                    "quantity": quantity,
-                    "price": normalized_price,
-                })
+                fallback_items.append(
+                    {
+                        "item": name,
+                        "quantity": quantity,
+                        "price": normalized_price,
+                    }
+                )
                 continue
 
         parts = [part for part in re.split(r"\s+", cleaned) if part]
@@ -191,7 +204,9 @@ def fallback_parse_items(payload: dict) -> list[dict]:
         if len(parts) >= 2 and len(numeric_tokens) >= 2:
             first_num = numeric_tokens[0]
             second_num = numeric_tokens[-1]
-            name_tokens = [part for index, part in enumerate(parts) if index not in numeric_indexes]
+            name_tokens = [
+                part for index, part in enumerate(parts) if index not in numeric_indexes
+            ]
             name = " ".join(name_tokens).strip(" -:|")
 
             if first_num <= 10 and second_num > 10:
@@ -205,22 +220,28 @@ def fallback_parse_items(payload: dict) -> list[dict]:
                 price = second_num
 
             if name and price >= 0 and quantity >= 1:
-                fallback_items.append({
-                    "item": name,
-                    "quantity": quantity,
-                    "price": price,
-                })
+                fallback_items.append(
+                    {
+                        "item": name,
+                        "quantity": quantity,
+                        "price": price,
+                    }
+                )
 
         elif len(parts) >= 2 and len(numeric_tokens) == 1:
             price = numeric_tokens[0]
-            name_tokens = [part for index, part in enumerate(parts) if index not in numeric_indexes]
+            name_tokens = [
+                part for index, part in enumerate(parts) if index not in numeric_indexes
+            ]
             name = " ".join(name_tokens).strip(" -:|")
             if name and price >= 0:
-                fallback_items.append({
-                    "item": name,
-                    "quantity": 1,
-                    "price": price,
-                })
+                fallback_items.append(
+                    {
+                        "item": name,
+                        "quantity": 1,
+                        "price": price,
+                    }
+                )
 
     deduped_items = []
     seen = set()
@@ -235,14 +256,19 @@ def fallback_parse_items(payload: dict) -> list[dict]:
 
 def validate_ocr_output(payload: dict) -> dict:
     if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="OCR output harus berupa objek JSON.")
+        raise HTTPException(
+            status_code=400, detail="OCR output harus berupa objek JSON."
+        )
 
     items = payload.get("items")
     if not isinstance(items, list) or len(items) == 0:
         items = fallback_parse_items(payload)
 
     if not isinstance(items, list) or len(items) == 0:
-        raise HTTPException(status_code=400, detail="Struk tidak terbaca jelas atau terpotong. Mohon kirimkan foto ulang yang lebih terang dan fokus.")
+        raise HTTPException(
+            status_code=400,
+            detail="Struk tidak terbaca jelas atau terpotong. Mohon kirimkan foto ulang yang lebih terang dan fokus.",
+        )
 
     normalized_items = []
     for index, item in enumerate(items, start=1):
@@ -250,8 +276,14 @@ def validate_ocr_output(payload: dict) -> dict:
             raise HTTPException(status_code=400, detail=f"Item ke-{index} tidak valid.")
 
         item_name = str(item.get("item") or item.get("name") or "").strip()
-        quantity_value = item.get("quantity") if item.get("quantity") is not None else item.get("qty")
-        price_value = item.get("price") if item.get("price") is not None else item.get("amount")
+        quantity_value = (
+            item.get("quantity")
+            if item.get("quantity") is not None
+            else item.get("qty")
+        )
+        price_value = (
+            item.get("price") if item.get("price") is not None else item.get("amount")
+        )
 
         if not item_name:
             item_name = f"item_{index}"
@@ -260,32 +292,49 @@ def validate_ocr_output(payload: dict) -> dict:
         else:
             quantity_int = normalize_integer_token(quantity_value)
             if quantity_int is None:
-                raise HTTPException(status_code=400, detail=f"Format quantity item '{item_name}' tidak valid.")
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Format quantity item '{item_name}' tidak valid.",
+                )
         if price_value is None:
             price_float = 0.0
         else:
             price_float = normalize_numeric_token(price_value)
             if price_float is None:
-                raise HTTPException(status_code=400, detail=f"Format price item '{item_name}' tidak valid.")
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Format price item '{item_name}' tidak valid.",
+                )
 
         if quantity_int < 1:
-            raise HTTPException(status_code=400, detail=f"Quantity item '{item_name}' harus lebih dari 0.")
+            raise HTTPException(
+                status_code=400,
+                detail=f"Quantity item '{item_name}' harus lebih dari 0.",
+            )
         if price_float < 0:
-            raise HTTPException(status_code=400, detail=f"Price item '{item_name}' tidak boleh negatif.")
+            raise HTTPException(
+                status_code=400, detail=f"Price item '{item_name}' tidak boleh negatif."
+            )
 
-        normalized_items.append({
-            "item": item_name,
-            "quantity": quantity_int,
-            "price": price_float,
-        })
+        normalized_items.append(
+            {
+                "item": item_name,
+                "quantity": quantity_int,
+                "price": price_float,
+            }
+        )
 
     total_amount = payload.get("total_amount")
     if total_amount is None:
-        total_amount = sum(item["price"] * item["quantity"] for item in normalized_items)
+        total_amount = sum(
+            item["price"] * item["quantity"] for item in normalized_items
+        )
     else:
         total_amount = normalize_numeric_token(total_amount)
         if total_amount is None:
-            raise HTTPException(status_code=400, detail="total_amount harus berupa angka.")
+            raise HTTPException(
+                status_code=400, detail="total_amount harus berupa angka."
+            )
 
     if total_amount < 0:
         raise HTTPException(status_code=400, detail="total_amount tidak boleh negatif.")
@@ -294,7 +343,7 @@ def validate_ocr_output(payload: dict) -> dict:
         **payload,
         "items": normalized_items,
         "total_amount": total_amount,
-        "currency": payload.get("currency") or "IDR"
+        "currency": payload.get("currency") or "IDR",
     }
 
 
@@ -320,10 +369,9 @@ class SaveTransactionRequest(BaseModel):
     receipt_data: dict | None = None
 
 
-
-
-
-def normalize_items_from_receipt_data(receipt_data: dict | None) -> list[TransactionItem]:
+def normalize_items_from_receipt_data(
+    receipt_data: dict | None,
+) -> list[TransactionItem]:
     if not isinstance(receipt_data, dict):
         return []
 
@@ -335,8 +383,14 @@ def normalize_items_from_receipt_data(receipt_data: dict | None) -> list[Transac
             continue
 
         item_name = item.get("item") or item.get("name") or "Unknown Item"
-        quantity_value = item.get("quantity") if item.get("quantity") is not None else item.get("qty")
-        price_value = item.get("price") if item.get("price") is not None else item.get("amount")
+        quantity_value = (
+            item.get("quantity")
+            if item.get("quantity") is not None
+            else item.get("qty")
+        )
+        price_value = (
+            item.get("price") if item.get("price") is not None else item.get("amount")
+        )
 
         if quantity_value is None:
             quantity = 1
@@ -372,23 +426,33 @@ def read_root():
 def get_user_by_whatsapp(number: str, db: Session = Depends(get_db)):
     cleaned = re.sub(r"[^\d]", "", number)
     user = db.query(models.User).filter(models.User.whatsapp_number == cleaned).first()
-    
+
     if not user:
         if cleaned.startswith("62"):
             alt_number = "0" + cleaned[2:]
-            user = db.query(models.User).filter(models.User.whatsapp_number == alt_number).first()
+            user = (
+                db.query(models.User)
+                .filter(models.User.whatsapp_number == alt_number)
+                .first()
+            )
         elif cleaned.startswith("0"):
             alt_number = "62" + cleaned[1:]
-            user = db.query(models.User).filter(models.User.whatsapp_number == alt_number).first()
+            user = (
+                db.query(models.User)
+                .filter(models.User.whatsapp_number == alt_number)
+                .first()
+            )
 
     if not user:
-        raise HTTPException(status_code=404, detail="User tidak terdaftar dalam sistem.")
-    
+        raise HTTPException(
+            status_code=404, detail="User tidak terdaftar dalam sistem."
+        )
+
     return {
         "status": "success",
         "user_id": str(user.id),
         "tenant_id": str(user.tenant_id),
-        "role": user.role
+        "role": user.role,
     }
 
 
@@ -399,27 +463,38 @@ def save_transaction(payload: SaveTransactionRequest, db: Session = Depends(get_
             tenant_id = uuid.UUID(payload.tenant_id)
             user_id = uuid.UUID(payload.user_id)
         except ValueError:
-            raise HTTPException(status_code=400, detail="tenant_id atau user_id tidak valid.")
+            raise HTTPException(
+                status_code=400, detail="tenant_id atau user_id tidak valid."
+            )
 
         tenant = db.query(models.Tenant).filter(models.Tenant.id == tenant_id).first()
         if not tenant:
             raise HTTPException(status_code=404, detail="Tenant tidak ditemukan.")
-        
+
         user = db.query(models.User).filter(models.User.id == user_id).first()
         if not user:
             raise HTTPException(status_code=404, detail="User tidak ditemukan.")
 
         receipt_data = payload.receipt_data or {}
-        normalized_items = payload.items or normalize_items_from_receipt_data(receipt_data)
+        normalized_items = payload.items or normalize_items_from_receipt_data(
+            receipt_data
+        )
 
         if not normalized_items:
-            raise HTTPException(status_code=400, detail="Payload OCR harus berisi field items yang valid.")
+            raise HTTPException(
+                status_code=400,
+                detail="Payload OCR harus berisi field items yang valid.",
+            )
 
         total_amount = payload.total_amount
         if total_amount is None:
-            total_amount = float(sum(item.price * item.quantity for item in normalized_items))
+            total_amount = float(
+                sum(item.price * item.quantity for item in normalized_items)
+            )
 
-        desc_parts = [f"{item.quantity}x {item.item} @ {item.price}" for item in normalized_items]
+        desc_parts = [
+            f"{item.quantity}x {item.item} @ {item.price}" for item in normalized_items
+        ]
         description = "\n".join(desc_parts)
         if payload.notes:
             description += f"\nNotes: {payload.notes}"
@@ -432,9 +507,11 @@ def save_transaction(payload: SaveTransactionRequest, db: Session = Depends(get_
             recorded_by=user.id,
             type=models.TransactionTypeEnum.EXPENSE,
             amount=total_amount,
-            category=payload.category or receipt_data.get("category") or "Uncategorized",
+            category=payload.category
+            or receipt_data.get("category")
+            or "Uncategorized",
             description=description,
-            raw_image_url=payload.receipt_filename
+            raw_image_url=payload.receipt_filename,
         )
 
         db.add(new_transaction)
@@ -449,13 +526,15 @@ def save_transaction(payload: SaveTransactionRequest, db: Session = Depends(get_
                 "tenant_id": str(new_transaction.tenant_id),
                 "recorded_by": str(new_transaction.recorded_by),
                 "amount": float(new_transaction.amount),
-                "created_at": new_transaction.created_at.isoformat()
-            }
+                "created_at": new_transaction.created_at.isoformat(),
+            },
         }
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Gagal menyimpan transaksi: {str(exc)}")
+        raise HTTPException(
+            status_code=500, detail=f"Gagal menyimpan transaksi: {str(exc)}"
+        )
 
 
 @app.post("/extract-receipt")
@@ -463,18 +542,18 @@ def extract_receipt(file: UploadFile = File(...)):
     try:
         # 1. Membaca file gambar ke dalam buffer memori
         file_bytes = file.file.read()
-        
-        # 2. Mengubah format biner gambar menjadi string Base64 
+
+        # 2. Mengubah format biner gambar menjadi string Base64
         # (Wajib untuk transmisi payload JSON ke endpoint NVIDIA)
         base64_image = base64.b64encode(file_bytes).decode("utf-8")
-        
+
         # 3. Menyiapkan header dan payload HTTP
         headers = {
             "Authorization": f"Bearer {NVIDIA_API_KEY}",
             "Accept": "application/json",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
         }
-        
+
         # Prompt Engineering: Memaksa model untuk mengembalikan data terstruktur
         payload = {
             "model": "nvidia/nemotron-ocr-v2",
@@ -484,53 +563,66 @@ def extract_receipt(file: UploadFile = File(...)):
                     "content": [
                         {
                             "type": "text",
-                            "text": "Anda adalah agen OCR AGORA untuk struk Indonesia. Ekstrak data dari gambar struk/nota ini dan kembalikan JSON murni yang valid. Schema wajib: {\"merchant_name\": string, \"category\": string, \"transaction_date\": string|null, \"items\": [{\"item\": string, \"quantity\": integer, \"price\": number}], \"total_amount\": number, \"payment_method\": string|null, \"currency\": \"IDR\"}. Aturan: 1) gunakan bahasa yang umum dipakai di struk Indonesia, 2) item harus masuk ke array items, 3) quantity harus integer, 4) price harus angka numerik tanpa simbol mata uang, 5) total_amount harus angka numerik, 6) kalau quantity tidak tersedia, gunakan 1, 7) category HARUS disimpulkan dari nama item atau toko (misal: 'Food', 'Supplies', 'Transport', 'Utilities', 'Other'), 8) jangan tambahkan teks penjelasan apa pun sebelum atau sesudah JSON."
+                            "text": 'Anda adalah agen OCR AGORA untuk struk Indonesia. Ekstrak data dari gambar struk/nota ini dan kembalikan JSON murni yang valid. Schema wajib: {"merchant_name": string, "category": string, "transaction_date": string|null, "items": [{"item": string, "quantity": integer, "price": number}], "total_amount": number, "payment_method": string|null, "currency": "IDR"}. Aturan: 1) gunakan bahasa yang umum dipakai di struk Indonesia, 2) item harus masuk ke array items, 3) quantity harus integer, 4) price harus angka numerik tanpa simbol mata uang, 5) total_amount harus angka numerik, 6) kalau quantity tidak tersedia, gunakan 1, 7) category HARUS disimpulkan dari nama item atau toko (misal: \'Food\', \'Supplies\', \'Transport\', \'Utilities\', \'Other\'), 8) jangan tambahkan teks penjelasan apa pun sebelum atau sesudah JSON.',
                         },
                         {
                             "type": "image_url",
-                            "image_url": {"url": f"data:{file.content_type};base64,{base64_image}"}
-                        }
-                    ]
+                            "image_url": {
+                                "url": f"data:{file.content_type};base64,{base64_image}"
+                            },
+                        },
+                    ],
                 }
             ],
             "max_tokens": 1024,
-            "temperature": 0.1
+            "temperature": 0.1,
         }
-        
+
         # 4. Mengeksekusi request ke server NVIDIA
         print(f"Meneruskan task OCR ke NVIDIA untuk file: {file.filename}")
         try:
-            response = requests.post(NVIDIA_API_URL, headers=headers, json=payload, timeout=30)
+            response = requests.post(
+                NVIDIA_API_URL, headers=headers, json=payload, timeout=30
+            )
         except requests.exceptions.RequestException as req_err:
             print(f"Error Koneksi ke NVIDIA: {str(req_err)}")
-            raise HTTPException(status_code=502, detail="Koneksi ke server OCR gagal atau timeout. Mohon coba lagi nanti.")
-        
+            raise HTTPException(
+                status_code=502,
+                detail="Koneksi ke server OCR gagal atau timeout. Mohon coba lagi nanti.",
+            )
+
         # 5. Evaluasi dan Error Handling
         if response.status_code != 200:
             print(f"Error Response dari NVIDIA: {response.text}")
             if response.status_code in (401, 403):
-                raise HTTPException(status_code=500, detail="Konfigurasi API Key OCR tidak valid.")
+                raise HTTPException(
+                    status_code=500, detail="Konfigurasi API Key OCR tidak valid."
+                )
             elif response.status_code == 429:
-                raise HTTPException(status_code=503, detail="Server OCR sedang sibuk, mohon coba beberapa saat lagi.")
+                raise HTTPException(
+                    status_code=503,
+                    detail="Server OCR sedang sibuk, mohon coba beberapa saat lagi.",
+                )
             else:
-                raise HTTPException(status_code=502, detail=f"Server OCR sedang mengalami gangguan (Error {response.status_code}).")
-            
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Server OCR sedang mengalami gangguan (Error {response.status_code}).",
+                )
+
         response_data = response.json()
-        
+
         # Mengekstrak teks dari struktur JSON balasan NVIDIA
-        extracted_text = response_data['choices'][0]['message']['content']
+        extracted_text = response_data["choices"][0]["message"]["content"]
         normalized_data = normalize_ocr_payload(extracted_text)
         validated_ocr = validate_ocr_output(normalized_data)
-        
+
         # 6. Mengembalikan hasil ke Node.js Gateway
-        return {
-            "filename": file.filename,
-            "status": "success",
-            "data": validated_ocr
-        }
-        
+        return {"filename": file.filename, "status": "success", "data": validated_ocr}
+
     except HTTPException:
         raise
     except Exception as e:
         print(f"Exception di AI Engine: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Terjadi kesalahan internal server: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Terjadi kesalahan internal server: {str(e)}"
+        )
