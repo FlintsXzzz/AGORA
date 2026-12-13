@@ -103,3 +103,22 @@ def test_create_transaction_invalid_tenant(setup_test_data):
     response = client.post("/transactions", json=payload)
     assert response.status_code == 404
     assert "Tenant tidak ditemukan" in response.json()["detail"]
+
+
+def test_create_transaction_rejects_user_from_other_tenant(setup_test_data, db_session):
+    # A second tenant exists, but the user belongs to the first one.
+    # Recording a transaction for tenant B as a user of tenant A must
+    # be rejected (previously only existence of both ids was checked).
+    other_tenant_id = uuid.uuid4()
+    db_session.add(Tenant(id=other_tenant_id, business_name="Other UMKM", subscription_tier="FREE"))
+    db_session.commit()
+
+    payload = {
+        "tenant_id": str(other_tenant_id),
+        "user_id": setup_test_data["user_id"],
+        "items": [{"item": "Kopi", "quantity": 1, "price": 10000}]
+    }
+    response = client.post("/transactions", json=payload)
+    assert response.status_code == 400
+    assert "tidak termasuk" in response.json()["detail"]
+    assert db_session.query(Transaction).filter_by(tenant_id=other_tenant_id).first() is None
