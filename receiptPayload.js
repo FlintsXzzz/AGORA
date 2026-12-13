@@ -1,6 +1,7 @@
-// Pure receipt-payload normalization helpers for the WhatsApp gateway.
-// Extracted from index.js so they can be unit-tested with node --test
-// without loading whatsapp-web.js/puppeteer or starting a client.
+// Pure helpers for the WhatsApp gateway: receipt payload normalization
+// and session-error classification. Extracted from index.js so they can
+// be unit-tested with node --test without loading
+// whatsapp-web.js/puppeteer or starting a client.
 
 function normalizeReceiptItems(payload) {
     if (Array.isArray(payload)) {
@@ -57,4 +58,9 @@ function parseReceiptPayload(rawPayload) {
     return { items: [], total_amount: 0 };
 }
 
-module.exports = { normalizeReceiptItems, parseReceiptPayload };
+function isSessionError(error) {
+    const message = String((error && error.message) || '').toLowerCase();
+    return message.includes('auth') || message.includes('session');
+}
+
+module.exports = { normalizeReceiptItems, parseReceiptPayload, isSessionError };

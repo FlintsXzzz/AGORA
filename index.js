@@ -12,7 +12,7 @@ const SAVE_TRANSACTION_URL = `${AI_ENGINE_BASE_URL}/transactions`;
 
 fs.mkdirSync(SESSION_DIR, { recursive: true });
 
-const { parseReceiptPayload } = require('./receiptPayload');
+const { parseReceiptPayload, isSessionError } = require('./receiptPayload');
 
 console.log('🔄 Menginisialisasi sistem AGORA WhatsApp Gateway...');
 console.log(`📁 Menyimpan sesi WhatsApp di: ${SESSION_DIR}`);
@@ -157,14 +157,36 @@ client.on('message', async msg => {
             return resp.data;
         }
 
+        let media;
         try {
-            const media = await msg.downloadMedia();
+            media = await msg.downloadMedia();
+        } catch (mediaError) {
+            console.error('❌ Error saat mengunduh media:', mediaError && mediaError.stack ? mediaError.stack : mediaError);
 
-            if (!media || !media.mimetype || !media.mimetype.startsWith('image/')) {
-                msg.reply('⚠️ Format tidak didukung. Harap kirimkan file berupa gambar/foto struk.');
-                return;
+            // Only downloadMedia failures can indicate a dead WhatsApp
+            // session. AI-engine/transport errors must never destroy
+            // the client (previously any error mentioning auth/session
+            // anywhere in the pipeline restarted the whole gateway).
+            if (isSessionError(mediaError)) {
+                msg.reply('⚠️ Terjadi masalah autentikasi sesi. Mencoba memulai ulang sesi...');
+                try {
+                    await client.destroy();
+                } catch (e) {
+                    // ignore
+                }
+                setTimeout(() => client.initialize(), 2000);
+            } else {
+                msg.reply('❌ Terjadi kesalahan saat mengunduh gambar. Silakan coba lagi.');
             }
+            return;
+        }
 
+        if (!media || !media.mimetype || !media.mimetype.startsWith('image/')) {
+            msg.reply('⚠️ Format tidak didukung. Harap kirimkan file berupa gambar/foto struk.');
+            return;
+        }
+
+        try {
             msg.reply('⏳ Menerima gambar struk. Sedang mengekstrak data...');
 
             const buffer = Buffer.from(media.data, 'base64');
@@ -197,25 +219,15 @@ client.on('message', async msg => {
         } catch (error) {
             console.error('❌ Error saat memproses media:', error && error.stack ? error.stack : error);
 
-            // Relay FastAPI error messages back to the user
+            // Relay FastAPI error messages back to the user. Session
+            // recovery is scoped to downloadMedia above — AI/transport
+            // failures here must not destroy the WhatsApp client.
             if (error.response && error.response.data && error.response.data.detail) {
                 msg.reply(`⚠️ Gagal memproses struk: ${error.response.data.detail}`);
                 return;
             }
 
-            // Jika error berkaitan dengan autentikasi wwebjs, coba inisialisasi ulang sekali
-            const errMsg = (error && error.message) ? error.message.toLowerCase() : '';
-            if (errMsg.includes('auth') || errMsg.includes('session')) {
-                msg.reply('⚠️ Terjadi masalah autentikasi sesi. Mencoba memulai ulang sesi...');
-                try {
-                    await client.destroy();
-                } catch (e) {
-                    // ignore
-                }
-                setTimeout(() => client.initialize(), 2000);
-            } else {
-                msg.reply('❌ Terjadi kesalahan saat mengunduh, meneruskan gambar, atau menyimpan transaksi. Silakan coba lagi.');
-            }
+            msg.reply('❌ Terjadi kesalahan saat meneruskan gambar atau menyimpan transaksi. Silakan coba lagi.');
         }
     }
 });

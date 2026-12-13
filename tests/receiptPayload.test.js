@@ -4,7 +4,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { normalizeReceiptItems, parseReceiptPayload } = require('../receiptPayload');
+const { normalizeReceiptItems, parseReceiptPayload, isSessionError } = require('../receiptPayload');
 
 test('normalizeReceiptItems maps array payloads with fallbacks', () => {
     const items = normalizeReceiptItems([
@@ -56,4 +56,18 @@ test('parseReceiptPayload returns empty result for invalid input', () => {
     assert.deepEqual(parseReceiptPayload(null), { items: [], total_amount: 0 });
     assert.deepEqual(parseReceiptPayload('not json at all'), { items: [], total_amount: 0 });
     assert.deepEqual(parseReceiptPayload(42), { items: [], total_amount: 0 });
+});
+
+test('isSessionError matches whatsapp session/auth failures', () => {
+    assert.equal(isSessionError(new Error('Session closed')), true);
+    assert.equal(isSessionError(new Error('auth_failure: browser closed')), true);
+    assert.equal(isSessionError(new Error('Authentication failed')), true);
+});
+
+test('isSessionError rejects unrelated errors', () => {
+    assert.equal(isSessionError(new Error('connect ECONNREFUSED 127.0.0.1:8000')), false);
+    assert.equal(isSessionError(new Error('Request failed with status code 500')), false);
+    assert.equal(isSessionError(null), false);
+    assert.equal(isSessionError(undefined), false);
+    assert.equal(isSessionError({}), false);
 });
