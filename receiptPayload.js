@@ -63,4 +63,15 @@ function isSessionError(error) {
     return message.includes('auth') || message.includes('session');
 }
 
-module.exports = { normalizeReceiptItems, parseReceiptPayload, isSessionError };
+// Awaited reply that never throws: msg.reply() returns a promise, and
+// leaving it floating means a failed send (e.g. client disconnected)
+// becomes an unhandled rejection, which terminates the Node process.
+async function safeReply(msg, text) {
+    try {
+        await msg.reply(text);
+    } catch (error) {
+        console.error('Failed to send WhatsApp reply:', error && error.message ? error.message : error);
+    }
+}
+
+module.exports = { normalizeReceiptItems, parseReceiptPayload, isSessionError, safeReply };

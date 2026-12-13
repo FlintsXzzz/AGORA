@@ -12,7 +12,7 @@ const SAVE_TRANSACTION_URL = `${AI_ENGINE_BASE_URL}/transactions`;
 
 fs.mkdirSync(SESSION_DIR, { recursive: true });
 
-const { parseReceiptPayload, isSessionError } = require('./receiptPayload');
+const { parseReceiptPayload, isSessionError, safeReply } = require('./receiptPayload');
 
 console.log('🔄 Menginisialisasi sistem AGORA WhatsApp Gateway...');
 console.log(`📁 Menyimpan sesi WhatsApp di: ${SESSION_DIR}`);
@@ -114,7 +114,7 @@ client.on('message', async msg => {
 
     if (body === '!ping') {
         console.log(`[${new Date().toLocaleTimeString()}] Menerima perintah !ping dari ${sender}`);
-        msg.reply('pong! 🏓 Sistem AGORA berjalan dengan baik. Silakan kirimkan foto struk Anda.');
+        await safeReply(msg, 'pong! 🏓 Sistem AGORA berjalan dengan baik. Silakan kirimkan foto struk Anda.');
         return;
     }
 
@@ -128,11 +128,11 @@ client.on('message', async msg => {
             userData = userResp.data;
         } catch (err) {
             if (err.response && err.response.status === 404) {
-                msg.reply('⚠️ Nomor Anda belum terdaftar dalam sistem. Silakan hubungi admin untuk mendaftar.');
+                await safeReply(msg, '⚠️ Nomor Anda belum terdaftar dalam sistem. Silakan hubungi admin untuk mendaftar.');
                 return;
             }
             console.error('Error checking user:', err.message);
-            msg.reply('❌ Terjadi kesalahan saat memverifikasi nomor Anda.');
+            await safeReply(msg, '❌ Terjadi kesalahan saat memverifikasi nomor Anda.');
             return;
         }
 
@@ -168,7 +168,7 @@ client.on('message', async msg => {
             // the client (previously any error mentioning auth/session
             // anywhere in the pipeline restarted the whole gateway).
             if (isSessionError(mediaError)) {
-                msg.reply('⚠️ Terjadi masalah autentikasi sesi. Mencoba memulai ulang sesi...');
+                await safeReply(msg, '⚠️ Terjadi masalah autentikasi sesi. Mencoba memulai ulang sesi...');
                 try {
                     await client.destroy();
                 } catch (e) {
@@ -176,18 +176,18 @@ client.on('message', async msg => {
                 }
                 setTimeout(() => client.initialize(), 2000);
             } else {
-                msg.reply('❌ Terjadi kesalahan saat mengunduh gambar. Silakan coba lagi.');
+                await safeReply(msg, '❌ Terjadi kesalahan saat mengunduh gambar. Silakan coba lagi.');
             }
             return;
         }
 
         if (!media || !media.mimetype || !media.mimetype.startsWith('image/')) {
-            msg.reply('⚠️ Format tidak didukung. Harap kirimkan file berupa gambar/foto struk.');
+            await safeReply(msg, '⚠️ Format tidak didukung. Harap kirimkan file berupa gambar/foto struk.');
             return;
         }
 
         try {
-            msg.reply('⏳ Menerima gambar struk. Sedang mengekstrak data...');
+            await safeReply(msg, '⏳ Menerima gambar struk. Sedang mengekstrak data...');
 
             const buffer = Buffer.from(media.data, 'base64');
             const extension = media.mimetype === 'image/png' ? 'png' : (media.mimetype === 'image/webp' ? 'webp' : 'jpg');
@@ -215,7 +215,7 @@ client.on('message', async msg => {
             console.log('✅ Transaksi berhasil disimpan:', saveResp);
             const transactionId = saveResp?.transaction?.transaction_id || saveResp?.transaction_id || 'unknown';
 
-            msg.reply(`✅ Berhasil diproses AI Engine.\nFile terdeteksi: ${aiData.filename || filename}\nStatus: ${aiData.status || 'ok'}\nTransaksi tersimpan dengan ID: ${transactionId}`);
+            await safeReply(msg, `✅ Berhasil diproses AI Engine.\nFile terdeteksi: ${aiData.filename || filename}\nStatus: ${aiData.status || 'ok'}\nTransaksi tersimpan dengan ID: ${transactionId}`);
         } catch (error) {
             console.error('❌ Error saat memproses media:', error && error.stack ? error.stack : error);
 
@@ -223,11 +223,11 @@ client.on('message', async msg => {
             // recovery is scoped to downloadMedia above — AI/transport
             // failures here must not destroy the WhatsApp client.
             if (error.response && error.response.data && error.response.data.detail) {
-                msg.reply(`⚠️ Gagal memproses struk: ${error.response.data.detail}`);
+                await safeReply(msg, `⚠️ Gagal memproses struk: ${error.response.data.detail}`);
                 return;
             }
 
-            msg.reply('❌ Terjadi kesalahan saat meneruskan gambar atau menyimpan transaksi. Silakan coba lagi.');
+            await safeReply(msg, '❌ Terjadi kesalahan saat meneruskan gambar atau menyimpan transaksi. Silakan coba lagi.');
         }
     }
 });

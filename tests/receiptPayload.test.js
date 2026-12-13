@@ -4,7 +4,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { normalizeReceiptItems, parseReceiptPayload, isSessionError } = require('../receiptPayload');
+const { normalizeReceiptItems, parseReceiptPayload, isSessionError, safeReply } = require('../receiptPayload');
 
 test('normalizeReceiptItems maps array payloads with fallbacks', () => {
     const items = normalizeReceiptItems([
@@ -70,4 +70,21 @@ test('isSessionError rejects unrelated errors', () => {
     assert.equal(isSessionError(null), false);
     assert.equal(isSessionError(undefined), false);
     assert.equal(isSessionError({}), false);
+});
+
+test('safeReply forwards text to msg.reply', async () => {
+    const sent = [];
+    const msg = { reply: async (text) => { sent.push(text); } };
+    await safeReply(msg, 'hello');
+    assert.deepEqual(sent, ['hello']);
+});
+
+test('safeReply swallows async reply failures', async () => {
+    const msg = { reply: async () => { throw new Error('client disconnected'); } };
+    await safeReply(msg, 'hello'); // must resolve, not reject
+});
+
+test('safeReply swallows synchronous reply throws', async () => {
+    const msg = { reply: () => { throw new Error('no session'); } };
+    await safeReply(msg, 'hello'); // must resolve, not throw
 });
