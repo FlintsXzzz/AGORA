@@ -429,23 +429,20 @@ def read_root():
 @app.get("/users/by-whatsapp/{number}")
 def get_user_by_whatsapp(number: str, db: Session = Depends(get_db)):
     cleaned = re.sub(r"[^\d]", "", number)
-    user = db.query(models.User).filter(models.User.whatsapp_number == cleaned).first()
+    # Try the number as given, then the 62<->0 trunk variants, then the
+    # bare national form (stored numbers are often registered without
+    # either prefix, e.g. "81234567890").
+    candidates = [cleaned]
+    if cleaned.startswith("62"):
+        candidates += ["0" + cleaned[2:], cleaned[2:]]
+    elif cleaned.startswith("0"):
+        candidates += ["62" + cleaned[1:], cleaned[1:]]
 
-    if not user:
-        if cleaned.startswith("62"):
-            alt_number = "0" + cleaned[2:]
-            user = (
-                db.query(models.User)
-                .filter(models.User.whatsapp_number == alt_number)
-                .first()
-            )
-        elif cleaned.startswith("0"):
-            alt_number = "62" + cleaned[1:]
-            user = (
-                db.query(models.User)
-                .filter(models.User.whatsapp_number == alt_number)
-                .first()
-            )
+    user = None
+    for candidate in dict.fromkeys(candidates):
+        user = db.query(models.User).filter(models.User.whatsapp_number == candidate).first()
+        if user:
+            break
 
     if not user:
         raise HTTPException(

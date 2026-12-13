@@ -122,3 +122,18 @@ def test_create_transaction_rejects_user_from_other_tenant(setup_test_data, db_s
     assert response.status_code == 400
     assert "tidak termasuk" in response.json()["detail"]
     assert db_session.query(Transaction).filter_by(tenant_id=other_tenant_id).first() is None
+
+
+def test_get_user_by_whatsapp_bare_national_number_fallback(db_session):
+    # Stored without country/trunk prefix; lookups via 62-, 0-, and
+    # bare-national forms must all resolve to the same user.
+    tenant_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    db_session.add(Tenant(id=tenant_id, business_name="Bare UMKM", subscription_tier="FREE"))
+    db_session.add(User(id=user_id, tenant_id=tenant_id, whatsapp_number="81234567890", role="OWNER"))
+    db_session.commit()
+
+    for lookup in ("6281234567890", "081234567890", "81234567890"):
+        response = client.get(f"/users/by-whatsapp/{lookup}")
+        assert response.status_code == 200, lookup
+        assert response.json()["user_id"] == str(user_id)
