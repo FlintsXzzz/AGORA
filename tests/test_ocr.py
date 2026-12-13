@@ -103,3 +103,15 @@ def test_extract_receipt_rejects_empty_file(mocker):
     assert response.status_code == 400
     assert "kosong" in response.json()["detail"].lower()
     mock_post.assert_not_called()
+
+
+@pytest.mark.parametrize("content_type", ["text/plain", "application/octet-stream"])
+def test_extract_receipt_rejects_non_image_uploads(mocker, content_type):
+    mock_post = mocker.patch("requests.post")
+    response = client.post(
+        "/extract-receipt",
+        files={"file": ("test.bin", b"not an image", content_type)}
+    )
+    assert response.status_code == 415
+    assert "tidak didukung" in response.json()["detail"].lower()
+    mock_post.assert_not_called()
