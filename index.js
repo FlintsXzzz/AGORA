@@ -97,7 +97,7 @@ client.on('disconnected', async (reason) => {
         } catch (err) {
             console.error('Gagal menutup sesi:', err);
         }
-        setTimeout(() => client.initialize(), 5000);
+        setTimeout(() => client.initialize().catch((err) => console.error('❌ Gagal menginisialisasi client:', err && err.message ? err.message : err)), 5000);
     }
 });
 
@@ -174,7 +174,7 @@ client.on('message', async msg => {
                 } catch (e) {
                     // ignore
                 }
-                setTimeout(() => client.initialize(), 2000);
+                setTimeout(() => client.initialize().catch((err) => console.error('❌ Gagal menginisialisasi client:', err && err.message ? err.message : err)), 2000);
             } else {
                 await safeReply(msg, '❌ Terjadi kesalahan saat mengunduh gambar. Silakan coba lagi.');
             }
@@ -232,4 +232,4 @@ client.on('message', async msg => {
     }
 });
 
-client.initialize();
+client.initialize().catch((err) => console.error('❌ Gagal menginisialisasi client:', err && err.message ? err.message : err));
