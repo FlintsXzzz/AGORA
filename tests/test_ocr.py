@@ -115,3 +115,32 @@ def test_extract_receipt_rejects_non_image_uploads(mocker, content_type):
     assert response.status_code == 415
     assert "tidak didukung" in response.json()["detail"].lower()
     mock_post.assert_not_called()
+
+
+def test_extract_receipt_invalid_nvidia_shape_returns_502(mocker):
+    mock_response = mocker.Mock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {"unexpected": "shape"}
+    mocker.patch("requests.post", return_value=mock_response)
+
+    response = client.post(
+        "/extract-receipt",
+        files={"file": ("test.jpg", b"dummy image data", "image/jpeg")}
+    )
+
+    assert response.status_code == 502
+    assert "tidak valid" in response.json()["detail"].lower()
+
+def test_extract_receipt_non_json_nvidia_body_returns_502(mocker):
+    mock_response = mocker.Mock()
+    mock_response.status_code = 200
+    mock_response.json.side_effect = ValueError("No JSON object could be decoded")
+    mocker.patch("requests.post", return_value=mock_response)
+
+    response = client.post(
+        "/extract-receipt",
+        files={"file": ("test.jpg", b"dummy image data", "image/jpeg")}
+    )
+
+    assert response.status_code == 502
+    assert "tidak valid" in response.json()["detail"].lower()
