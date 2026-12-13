@@ -475,6 +475,12 @@ def save_transaction(payload: SaveTransactionRequest, db: Session = Depends(get_
         if not user:
             raise HTTPException(status_code=404, detail="User tidak ditemukan.")
 
+        if user.tenant_id != tenant.id:
+            raise HTTPException(
+                status_code=400,
+                detail="User tidak termasuk dalam tenant tersebut.",
+            )
+
         receipt_data = payload.receipt_data or {}
         normalized_items = payload.items or normalize_items_from_receipt_data(
             receipt_data
