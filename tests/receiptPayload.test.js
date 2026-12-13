@@ -1,0 +1,59 @@
+// Unit tests for the gateway receipt payload helpers.
+// Run with: node --test tests/  (no dependencies needed)
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+
+const { normalizeReceiptItems, parseReceiptPayload } = require('../receiptPayload');
+
+test('normalizeReceiptItems maps array payloads with fallbacks', () => {
+    const items = normalizeReceiptItems([
+        { item: 'Kopi', quantity: 2, price: 15000 },
+        { name: 'Gula', qty: '3', amount: '8000' },
+        { price: 500 },
+    ]);
+    assert.deepEqual(items, [
+        { item: 'Kopi', quantity: 2, price: 15000 },
+        { item: 'Gula', quantity: 3, price: 8000 },
+        { item: 'item_3', quantity: 1, price: 500 },
+    ]);
+});
+
+test('normalizeReceiptItems maps object payloads with items', () => {
+    const items = normalizeReceiptItems({ items: [{ item: 'Teh', quantity: 1, price: 5000 }] });
+    assert.deepEqual(items, [{ item: 'Teh', quantity: 1, price: 5000 }]);
+});
+
+test('normalizeReceiptItems returns [] for unrecognized payloads', () => {
+    assert.deepEqual(normalizeReceiptItems(null), []);
+    assert.deepEqual(normalizeReceiptItems('text'), []);
+    assert.deepEqual(normalizeReceiptItems({}), []);
+});
+
+test('parseReceiptPayload parses fenced JSON string payloads', () => {
+    const raw = '```json\n{"items":[{"item":"Kopi","quantity":2,"price":15000}],"total_amount":30000}\n```';
+    const parsed = parseReceiptPayload(raw);
+    assert.equal(parsed.items.length, 1);
+    assert.equal(parsed.total_amount, 30000);
+});
+
+test('parseReceiptPayload computes total from items when total missing', () => {
+    const parsed = parseReceiptPayload({
+        items: [
+            { item: 'Kopi', quantity: 2, price: 15000 },
+            { item: 'Gula', quantity: 1, price: 8000 },
+        ],
+    });
+    assert.equal(parsed.total_amount, 38000);
+});
+
+test('parseReceiptPayload accepts camelCase totalAmount', () => {
+    const parsed = parseReceiptPayload({ items: [], totalAmount: 12345 });
+    assert.equal(parsed.total_amount, 12345);
+});
+
+test('parseReceiptPayload returns empty result for invalid input', () => {
+    assert.deepEqual(parseReceiptPayload(null), { items: [], total_amount: 0 });
+    assert.deepEqual(parseReceiptPayload('not json at all'), { items: [], total_amount: 0 });
+    assert.deepEqual(parseReceiptPayload(42), { items: [], total_amount: 0 });
+});

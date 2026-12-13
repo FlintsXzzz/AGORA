@@ -22,6 +22,19 @@ jobs:
       - name: Run Pytest
         run: python -m pytest -q
 
+  node-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+      # Pure-helper tests only (receiptPayload.js has no dependencies);
+      # deliberately no npm install, so whatsapp-web.js/puppeteer
+      # native deps are not needed to run the gateway unit tests.
+      - name: Run gateway unit tests
+        run: node --test tests/*.test.js
+
   node-audit:
     runs-on: ubuntu-latest
     steps:
