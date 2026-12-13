@@ -38,6 +38,20 @@ NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 MAX_RECEIPT_IMAGE_BYTES = 10 * 1024 * 1024
 
 
+def _has_known_image_signature(data: bytes) -> bool:
+    """Sniff the actual image format from magic bytes.
+
+    The Content-Type header is client-controlled, so a text file
+    labelled image/jpeg would otherwise be forwarded to the vision
+    model as a malformed image data-URL.
+    """
+    if data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n":
+        return True
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return True
+    return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+
+
 def normalize_ocr_payload(extracted_text: str) -> dict:
     cleaned_text = re.sub(r"```(?:json)?\n?|```", "", extracted_text).strip()
     try:
@@ -561,6 +575,11 @@ def extract_receipt(file: UploadFile = File(...)):
             raise HTTPException(
                 status_code=415,
                 detail="Format file tidak didukung. Kirimkan gambar (JPEG/PNG/WebP).",
+            )
+        if not _has_known_image_signature(file_bytes):
+            raise HTTPException(
+                status_code=415,
+                detail="Format file tidak didukung. Kirimkan gambar (JPEG/PNG/WebP) yang valid.",
             )
 
         # 2. Mengubah format biner gambar menjadi string Base64

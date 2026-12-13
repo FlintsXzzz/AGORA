@@ -23,7 +23,7 @@ def test_extract_receipt_success(mocker):
     # Upload a dummy image
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"dummy image data", "image/jpeg")}
+        files={"file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")}
     )
     
     assert response.status_code == 200
@@ -38,7 +38,7 @@ def test_extract_receipt_timeout(mocker):
     
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"dummy image data", "image/jpeg")}
+        files={"file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")}
     )
     
     assert response.status_code == 502
@@ -53,7 +53,7 @@ def test_extract_receipt_nvidia_429(mocker):
     
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"dummy image data", "image/jpeg")}
+        files={"file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")}
     )
     
     assert response.status_code == 503
@@ -76,7 +76,7 @@ def test_extract_receipt_unreadable(mocker):
     
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"dummy image data", "image/jpeg")}
+        files={"file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")}
     )
     
     assert response.status_code == 400
@@ -125,7 +125,7 @@ def test_extract_receipt_invalid_nvidia_shape_returns_502(mocker):
 
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"dummy image data", "image/jpeg")}
+        files={"file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")}
     )
 
     assert response.status_code == 502
@@ -139,8 +139,36 @@ def test_extract_receipt_non_json_nvidia_body_returns_502(mocker):
 
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"dummy image data", "image/jpeg")}
+        files={"file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")}
     )
 
     assert response.status_code == 502
     assert "tidak valid" in response.json()["detail"].lower()
+
+
+def test_extract_receipt_rejects_bytes_that_are_not_an_image(mocker):
+    # Header claims image/jpeg but the bytes are plain text: the
+    # magic-byte check must reject before any upstream call.
+    mock_post = mocker.patch("requests.post")
+    response = client.post(
+        "/extract-receipt",
+        files={"file": ("test.jpg", b"this is plain text, not a jpeg", "image/jpeg")}
+    )
+    assert response.status_code == 415
+    assert "tidak didukung" in response.json()["detail"].lower()
+    mock_post.assert_not_called()
+
+def test_extract_receipt_accepts_png_magic_bytes(mocker):
+    mock_response = mocker.Mock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "choices": [{"message": {"content": '{"merchant_name": "Toko", "items": [{"item": "Kopi", "quantity": 1, "price": 10000}], "total_amount": 10000}'}}]
+    }
+    mocker.patch("requests.post", return_value=mock_response)
+
+    png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 1024
+    response = client.post(
+        "/extract-receipt",
+        files={"file": ("test.png", png_bytes, "image/png")}
+    )
+    assert response.status_code == 200
