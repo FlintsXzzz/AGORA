@@ -33,6 +33,10 @@ if not NVIDIA_API_KEY:
 # Endpoint standar NVIDIA NIM untuk model vision/multimodal
 NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 
+# Receipt images above this size are rejected before base64 encoding
+# and the upstream OCR call (bounded read also caps memory use).
+MAX_RECEIPT_IMAGE_BYTES = 10 * 1024 * 1024
+
 
 def normalize_ocr_payload(extracted_text: str) -> dict:
     cleaned_text = re.sub(r"```(?:json)?\n?|```", "", extracted_text).strip()
@@ -547,7 +551,14 @@ def save_transaction(payload: SaveTransactionRequest, db: Session = Depends(get_
 def extract_receipt(file: UploadFile = File(...)):
     try:
         # 1. Membaca file gambar ke dalam buffer memori
-        file_bytes = file.file.read()
+        file_bytes = file.file.read(MAX_RECEIPT_IMAGE_BYTES + 1)
+        if not file_bytes:
+            raise HTTPException(status_code=400, detail="File gambar kosong.")
+        if len(file_bytes) > MAX_RECEIPT_IMAGE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Ukuran gambar melebihi batas 10 MB.",
+            )
 
         # 2. Mengubah format biner gambar menjadi string Base64
         # (Wajib untuk transmisi payload JSON ke endpoint NVIDIA)

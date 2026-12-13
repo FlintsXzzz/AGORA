@@ -81,3 +81,25 @@ def test_extract_receipt_unreadable(mocker):
     
     assert response.status_code == 400
     assert "tidak terbaca jelas" in response.json()["detail"].lower()
+
+
+def test_extract_receipt_rejects_oversized_file(mocker):
+    mock_post = mocker.patch("requests.post")
+    oversized = b"x" * (10 * 1024 * 1024 + 1)
+    response = client.post(
+        "/extract-receipt",
+        files={"file": ("big.jpg", oversized, "image/jpeg")}
+    )
+    assert response.status_code == 413
+    assert "melebihi batas" in response.json()["detail"].lower()
+    mock_post.assert_not_called()
+
+def test_extract_receipt_rejects_empty_file(mocker):
+    mock_post = mocker.patch("requests.post")
+    response = client.post(
+        "/extract-receipt",
+        files={"file": ("empty.jpg", b"", "image/jpeg")}
+    )
+    assert response.status_code == 400
+    assert "kosong" in response.json()["detail"].lower()
+    mock_post.assert_not_called()
