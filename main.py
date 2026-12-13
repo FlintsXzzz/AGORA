@@ -632,10 +632,15 @@ def extract_receipt(file: UploadFile = File(...)):
                     detail=f"Server OCR sedang mengalami gangguan (Error {response.status_code}).",
                 )
 
-        response_data = response.json()
-
-        # Mengekstrak teks dari struktur JSON balasan NVIDIA
-        extracted_text = response_data["choices"][0]["message"]["content"]
+        try:
+            response_data = response.json()
+            # Mengekstrak teks dari struktur JSON balasan NVIDIA
+            extracted_text = response_data["choices"][0]["message"]["content"]
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise HTTPException(
+                status_code=502,
+                detail="Response OCR tidak valid.",
+            )
         normalized_data = normalize_ocr_payload(extracted_text)
         validated_ocr = validate_ocr_output(normalized_data)
 
