@@ -559,6 +559,12 @@ def extract_receipt(file: UploadFile = File(...)):
                 status_code=413,
                 detail="Ukuran gambar melebihi batas 10 MB.",
             )
+        content_type = (file.content_type or "").lower()
+        if not content_type.startswith("image/"):
+            raise HTTPException(
+                status_code=415,
+                detail="Format file tidak didukung. Kirimkan gambar (JPEG/PNG/WebP).",
+            )
 
         # 2. Mengubah format biner gambar menjadi string Base64
         # (Wajib untuk transmisi payload JSON ke endpoint NVIDIA)
