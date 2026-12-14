@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '26'
       # Pure-helper tests only (receiptPayload.js has no dependencies);
       # deliberately no npm install, so whatsapp-web.js/puppeteer
       # native deps are not needed to run the gateway unit tests.
@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: '18'
+          node-version: '26'
       - name: Install and audit
         run: |
           if [ -f package.json ]; then npm ci || npm install; npm audit --audit-level=high || true; fi
