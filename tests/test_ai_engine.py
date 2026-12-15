@@ -1,4 +1,8 @@
-from main import normalize_numeric_token, fallback_parse_items
+from main import (
+    fallback_parse_items,
+    normalize_items_from_receipt_data,
+    normalize_numeric_token,
+)
 
 
 def test_normalize_numeric_token_simple():
@@ -69,3 +73,44 @@ def test_fallback_parse_items_multi_group_and_decimal_prices():
     assert items == [{"item": "Ayam Geprek", "quantity": 1, "price": 1250000.0}]
     items = fallback_parse_items({"raw_text": "Gula 1.234,56"})
     assert items == [{"item": "Gula", "quantity": 1, "price": 1234.56}]
+
+
+def test_normalize_items_unit_price_from_line_total():
+    # line_total_net is a line TOTAL: with quantity 2 it must be divided
+    # out, not used as the unit price (which would double-count).
+    items = normalize_items_from_receipt_data(
+        {"items": [{"item": "Kopi", "quantity": 2, "line_total_net": "30.000"}]}
+    )
+    assert len(items) == 1
+    assert items[0].quantity == 2
+    assert items[0].price == 15000.0
+
+
+def test_normalize_items_prefers_unit_price_effective():
+    items = normalize_items_from_receipt_data(
+        {
+            "items": [
+                {
+                    "item": "Teh",
+                    "quantity": 3,
+                    "unit_price_effective": 4000,
+                    "line_total_net": 12000,
+                }
+            ]
+        }
+    )
+    assert items[0].price == 4000.0
+
+
+def test_normalize_items_explicit_price_wins_over_line_total():
+    items = normalize_items_from_receipt_data(
+        {"items": [{"item": "Gula", "quantity": 2, "price": 5000, "line_total_net": 20000}]}
+    )
+    assert items[0].price == 5000.0
+
+
+def test_normalize_items_line_total_single_quantity_unchanged():
+    items = normalize_items_from_receipt_data(
+        {"items": [{"item": "Roti", "quantity": 1, "line_total_net": 8000}]}
+    )
+    assert items[0].price == 8000.0

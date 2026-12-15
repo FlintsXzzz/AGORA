@@ -387,6 +387,26 @@ class SaveTransactionRequest(BaseModel):
     receipt_data: dict | None = None
 
 
+def _unit_price(line_item: dict, quantity: int) -> float:
+    """Unit price for a receipt line item.
+
+    Legacy items carry a per-unit ``price`` (line totals are
+    price * quantity), but newer receipts expose ``line_total_net``,
+    which is a line TOTAL. Using it as the unit price double-counts
+    whenever quantity > 1. Prefer ``unit_price_effective``; otherwise
+    derive the unit price from ``line_total_net / quantity``.
+    """
+    unit = normalize_numeric_token(line_item.get("unit_price_effective"))
+    if unit is not None:
+        return unit
+
+    total = normalize_numeric_token(line_item.get("line_total_net"))
+    if total is None:
+        return 0.0
+
+    return total / quantity if quantity > 0 else total
+
+
 def normalize_items_from_receipt_data(
     receipt_data: dict | None,
 ) -> list[TransactionItem]:
@@ -406,16 +426,21 @@ def normalize_items_from_receipt_data(
             if item.get("quantity") is not None
             else item.get("qty")
         )
-        price_value = (
-            item.get("price") if item.get("price") is not None else item.get("amount")
-        )
-
         if quantity_value is None:
             quantity = 1
         else:
             quantity = normalize_integer_token(quantity_value)
             if quantity is None or quantity < 1:
                 continue
+
+        price_value = (
+            item.get("price") if item.get("price") is not None else item.get("amount")
+        )
+        if price_value is None and (
+            item.get("line_total_net") is not None
+            or item.get("unit_price_effective") is not None
+        ):
+            price_value = _unit_price(item, quantity)
 
         if price_value is None:
             price = 0.0
@@ -454,7 +479,11 @@ def get_user_by_whatsapp(number: str, db: Session = Depends(get_db)):
 
     user = None
     for candidate in dict.fromkeys(candidates):
-        user = db.query(models.User).filter(models.User.whatsapp_number == candidate).first()
+        user = (
+            db.query(models.User)
+            .filter(models.User.whatsapp_number == candidate)
+            .first()
+        )
         if user:
             break
 
