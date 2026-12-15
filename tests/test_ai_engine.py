@@ -155,3 +155,31 @@ def test_docs_endpoints_available_in_dev_mode():
     assert app.docs_url == "/docs"
     assert app.redoc_url == "/redoc"
     assert app.openapi_url == "/openapi.json"
+
+
+def test_normalize_items_skips_invalid_receipt_rows():
+    from main import normalize_items_from_receipt_data
+
+    items = normalize_items_from_receipt_data(
+        {
+            "items": [
+                "not-a-dict",
+                {"item": "Zero qty", "quantity": 0, "price": 1000},
+                {"item": "Fractional qty", "quantity": 1.5, "price": 1000},
+                {"item": "Negative price", "quantity": 1, "price": -5},
+                {"item": "Good", "quantity": 2, "price": 1000},
+            ]
+        }
+    )
+
+    assert [item.item for item in items] == ["Good"]
+    assert items[0].quantity == 2
+    assert items[0].price == 1000.0
+
+
+def test_normalize_items_handles_non_dict_receipt_data():
+    from main import normalize_items_from_receipt_data
+
+    assert normalize_items_from_receipt_data(None) == []
+    assert normalize_items_from_receipt_data("not a dict") == []
+    assert normalize_items_from_receipt_data({"items": None}) == []

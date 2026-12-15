@@ -489,3 +489,162 @@ def test_ocr_filename_log_sanitizes_newlines(mocker, caplog):
     assert "\r" not in messages[0]
     assert "\n" not in messages[0]
     assert "INJECTED" in messages[0]
+
+
+# ---------------------------------------------------------------------------
+# Real (threaded) OCR concurrency, slot release on upstream failure,
+# upstream error mapping.
+
+
+def _ocr_upload():
+    import io
+
+    from fastapi import UploadFile
+    from starlette.datastructures import Headers
+
+    return UploadFile(
+        file=io.BytesIO(b"\xff\xd8\xff\xe0" + b"\x00" * 16),
+        filename="receipt.jpg",
+        headers=Headers({"content-type": "image/jpeg"}),
+    )
+
+
+def _ocr_request():
+    from starlette.requests import Request
+
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/extract-receipt",
+            "headers": [],
+            "query_string": b"",
+            "client": ("testclient", 1234),
+        }
+    )
+
+
+def test_ocr_semaphore_enforces_real_concurrency(mocker, monkeypatch):
+    """limit+1 concurrent calls: exactly limit reach upstream, the rest 503.
+
+    Deterministic: upstream calls block on an Event, so the semaphore
+    state is controlled by events, never by sleeps. The excess request
+    must answer 503 *before* any slot is released, and a follow-up call
+    proves no slot leaked.
+    """
+    import queue
+    import threading
+
+    import main
+
+    limit = 2
+    monkeypatch.setattr(main, "_ocr_semaphore", threading.BoundedSemaphore(limit))
+    monkeypatch.setattr(main, "OCR_RATE_LIMIT_PER_MINUTE", 0)  # isolate the semaphore
+    main.reset_ocr_rate_limiter()
+
+    release = threading.Event()
+    two_inside = threading.Event()
+    inside = []
+    inside_lock = threading.Lock()
+
+    def fake_post(*args, **kwargs):
+        with inside_lock:
+            inside.append(threading.current_thread().name)
+            if len(inside) == limit:
+                two_inside.set()
+        assert release.wait(timeout=10), "upstream call was never released"
+        response = mocker.Mock()
+        response.status_code = 200
+        response.json.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "content": '{"items": [{"item": "Kopi", "quantity": 1, "price": 10000}], "total_amount": 10000}'
+                    }
+                }
+            ]
+        }
+        return response
+
+    mocker.patch("requests.post", side_effect=fake_post)
+
+    results = queue.Queue()
+
+    def call_endpoint():
+        try:
+            response = main.extract_receipt(
+                request=_ocr_request(), file=_ocr_upload(), _token=None
+            )
+            results.put(("ok", response))
+        except main.HTTPException as exc:
+            results.put(("http", exc.status_code))
+
+    threads = [
+        threading.Thread(target=call_endpoint, name=f"ocr-{index}")
+        for index in range(limit + 1)
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        assert two_inside.wait(timeout=10), "limit calls never reached upstream"
+        # While the limit slots are held, the only call that can finish
+        # is the excess one: it must be rejected fast with 503.
+        kind, value = results.get(timeout=5)
+        assert (kind, value) == ("http", 503)
+        assert len(inside) == limit
+    finally:
+        release.set()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert not any(thread.is_alive() for thread in threads)
+
+    outcomes = [results.get(timeout=5) for _ in range(limit)]
+    assert all(kind == "ok" for kind, _ in outcomes)
+    assert len(inside) == limit
+
+    # No slot leaked: a later call still acquires and succeeds.
+    assert main.extract_receipt(
+        request=_ocr_request(), file=_ocr_upload(), _token=None
+    )["status"] == "success"
+
+
+def test_ocr_slot_released_when_upstream_raises(mocker, monkeypatch):
+    import threading
+
+    import main
+
+    monkeypatch.setattr(main, "_ocr_semaphore", threading.BoundedSemaphore(1))
+    files = {"file": ("t.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 16, "image/jpeg")}
+
+    mocker.patch("requests.post", side_effect=requests.exceptions.Timeout("boom"))
+    assert client.post("/extract-receipt", files=files).status_code == 502
+
+    # A leaked slot would answer 503 here; a released one reaches
+    # upstream again.
+    _valid_ocr_mock(mocker)
+    assert client.post("/extract-receipt", files=files).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "upstream_status,expected_status,expected_detail",
+    [
+        (401, 500, "Konfigurasi API Key OCR tidak valid"),
+        (403, 500, "Konfigurasi API Key OCR tidak valid"),
+        (500, 502, "mengalami gangguan"),
+    ],
+)
+def test_extract_receipt_maps_upstream_errors(
+    mocker, upstream_status, expected_status, expected_detail
+):
+    mock_response = mocker.Mock()
+    mock_response.status_code = upstream_status
+    mock_response.text = "upstream body"
+    mocker.patch("requests.post", return_value=mock_response)
+
+    response = client.post(
+        "/extract-receipt",
+        files={"file": ("t.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 16, "image/jpeg")},
+    )
+
+    assert response.status_code == expected_status
+    assert expected_detail.lower() in response.json()["detail"].lower()

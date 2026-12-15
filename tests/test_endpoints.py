@@ -516,3 +516,331 @@ def test_integrity_error_without_idempotency_key_is_not_replayed(
 
     assert response.status_code == 500
     assert old_id not in response.text
+
+
+# ---------------------------------------------------------------------------
+# QA gap matrix: auth cells, validation branches, rate-window reset,
+# idempotency hash canonicalization and the concurrent-winner recovery path.
+
+
+def test_lookup_rejects_wrong_token(setup_test_data, monkeypatch):
+    # Auth matrix cell: token configured + wrong header on the lookup
+    # endpoint (the existing matrix test only checks the missing header).
+    monkeypatch.setattr("main.AI_ENGINE_TOKEN", "test-engine-token")
+
+    response = client.get(
+        f"/users/by-whatsapp/{setup_test_data['whatsapp']}",
+        headers={"X-AI-Engine-Token": "wrong"},
+    )
+
+    assert response.status_code == 401
+    assert "tidak valid" in response.json()["detail"].lower()
+
+
+def test_lookup_open_when_insecure_allowed(setup_test_data, monkeypatch):
+    # Auth matrix cell: token unset + explicit insecure opt-in.
+    monkeypatch.setattr("main.AI_ENGINE_TOKEN", "")
+    monkeypatch.setattr("main.AI_ENGINE_ALLOW_INSECURE", True)
+
+    response = client.get(f"/users/by-whatsapp/{setup_test_data['whatsapp']}")
+    assert response.status_code == 200
+
+
+def _valid_extract_response(mocker):
+    mock_response = mocker.Mock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "choices": [
+            {
+                "message": {
+                    "content": '{"items": [{"item": "Kopi", "quantity": 1, "price": 10000}], "total_amount": 10000}'
+                }
+            }
+        ]
+    }
+    return mocker.patch("requests.post", return_value=mock_response)
+
+
+def test_extract_receipt_auth_matrix(setup_test_data, mocker, monkeypatch):
+    import main
+
+    files = {"file": ("t.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 16, "image/jpeg")}
+    mock_post = _valid_extract_response(mocker)
+    monkeypatch.setattr(main, "AI_ENGINE_TOKEN", "test-engine-token")
+
+    wrong = client.post(
+        "/extract-receipt", files=files, headers={"X-AI-Engine-Token": "wrong"}
+    )
+    assert wrong.status_code == 401
+    assert "tidak valid" in wrong.json()["detail"].lower()
+    mock_post.assert_not_called()
+
+    missing = client.post("/extract-receipt", files=files)
+    assert missing.status_code == 401
+    mock_post.assert_not_called()
+
+    accepted = client.post("/extract-receipt", files=files, headers=AUTH_HEADER)
+    assert accepted.status_code == 200
+    assert accepted.json()["status"] == "success"
+
+
+def test_extract_receipt_fail_closed_and_insecure_modes(mocker, monkeypatch):
+    import main
+
+    files = {"file": ("t.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 16, "image/jpeg")}
+    _valid_extract_response(mocker)
+
+    monkeypatch.setattr(main, "AI_ENGINE_TOKEN", "")
+    monkeypatch.setattr(main, "AI_ENGINE_ALLOW_INSECURE", False)
+    closed = client.post("/extract-receipt", files=files)
+    assert closed.status_code == 503
+    assert closed.json()["detail"] == "engine token not configured"
+
+    monkeypatch.setattr(main, "AI_ENGINE_ALLOW_INSECURE", True)
+    opened = client.post("/extract-receipt", files=files)
+    assert opened.status_code == 200
+
+
+def test_create_transaction_invalid_uuid_returns_400(setup_test_data):
+    response = client.post(
+        "/transactions",
+        json={
+            "tenant_id": "not-a-uuid",
+            "user_id": setup_test_data["user_id"],
+            "items": [{"item": "Kopi", "quantity": 1, "price": 10000}],
+        },
+    )
+
+    assert response.status_code == 400
+    assert "tidak valid" in response.json()["detail"]
+
+
+def test_create_transaction_unknown_user_returns_404(setup_test_data):
+    response = client.post(
+        "/transactions",
+        json={
+            "tenant_id": setup_test_data["tenant_id"],
+            "user_id": str(uuid.uuid4()),
+            "items": [{"item": "Kopi", "quantity": 1, "price": 10000}],
+        },
+    )
+
+    assert response.status_code == 404
+    assert "User tidak ditemukan" in response.json()["detail"]
+
+
+def test_create_transaction_without_items_or_receipt_data_returns_400(
+    setup_test_data,
+):
+    response = client.post(
+        "/transactions",
+        json={
+            "tenant_id": setup_test_data["tenant_id"],
+            "user_id": setup_test_data["user_id"],
+        },
+    )
+
+    assert response.status_code == 400
+    assert "Payload OCR" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "payload_overrides",
+    [
+        {"items": [{"item": "", "quantity": 1, "price": 1}]},
+        {"items": [{"item": "Kopi", "quantity": 0, "price": 1}]},
+        {"items": [{"item": "Kopi", "quantity": 1, "price": -0.01}]},
+        {"total_amount": -1},
+    ],
+    ids=["empty-item-name", "zero-quantity", "negative-price", "negative-total"],
+)
+def test_transaction_payload_value_bounds_are_enforced(payload_overrides):
+    payload = {
+        "tenant_id": str(uuid.uuid4()),
+        "user_id": str(uuid.uuid4()),
+        "items": [{"item": "Kopi", "quantity": 1, "price": 10000}],
+    }
+    payload.update(payload_overrides)
+
+    assert client.post("/transactions", json=payload).status_code == 422
+
+
+def test_rate_limit_window_resets_after_expiry(setup_test_data, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "LOOKUP_RATE_LIMIT_PER_MINUTE", 1)
+    main.reset_ocr_rate_limiter()
+    try:
+        url = f"/users/by-whatsapp/{setup_test_data['whatsapp']}"
+        assert client.get(url).status_code == 200
+        assert client.get(url).status_code == 429
+
+        # The limiter reads time.monotonic() directly (no injectable
+        # clock), so age the bucket past the fixed window by hand and
+        # prove the next request starts a fresh window instead of 429.
+        key = next(k for k in main._rate_state if k.startswith("lookup:"))
+        with main._rate_lock:
+            window_start, count = main._rate_state[key]
+            main._rate_state[key] = (
+                window_start - main._RATE_WINDOW_SECONDS - 1,
+                count,
+            )
+
+        assert client.get(url).status_code == 200
+    finally:
+        main.reset_ocr_rate_limiter()
+
+
+def test_idempotency_hash_ignores_nested_field_order(setup_test_data, db_session):
+    base = _transaction_payload(
+        setup_test_data,
+        receipt_data={
+            "merchant_name": "Toko",
+            "total_amount": 10000,
+            "items": [{"item": "Kopi", "quantity": 1, "price": 10000}],
+        },
+    )
+    reordered = _transaction_payload(
+        setup_test_data,
+        receipt_data={
+            "items": [{"price": 10000, "quantity": 1, "item": "Kopi"}],
+            "total_amount": 10000,
+            "merchant_name": "Toko",
+        },
+    )
+    headers = {"Idempotency-Key": "canonical-hash"}
+
+    first = client.post("/transactions", json=base, headers=headers)
+    second = client.post("/transactions", json=reordered, headers=headers)
+
+    # Same semantic payload, different dict order: the canonical hash
+    # must match, so this is a replay, not a 409 conflict.
+    assert first.status_code == second.status_code == 200
+    assert (
+        first.json()["transaction"]["transaction_id"]
+        == second.json()["transaction"]["transaction_id"]
+    )
+    assert db_session.query(Transaction).count() == 1
+
+
+def _race_with_concurrent_winner(setup_test_data, tmp_path, mocker, winner_hash):
+    """Run the endpoint while a second connection commits the winning row.
+
+    Deterministic version of the same-key race: the endpoint's commit is
+    paused until the "concurrent" transaction has committed, so its
+    INSERT hits the unique constraint and the recovery branch runs.
+    """
+    import threading
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session, sessionmaker
+
+    import main
+
+    file_engine = create_engine(
+        f"sqlite:///{tmp_path / 'race.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(bind=file_engine)
+    RaceSession = sessionmaker(autocommit=False, autoflush=False, bind=file_engine)
+
+    tenant_id, user_id = uuid.uuid4(), uuid.uuid4()
+    seed = RaceSession()
+    seed.add(Tenant(id=tenant_id, business_name="Race", subscription_tier="FREE"))
+    seed.add(
+        User(
+            id=user_id,
+            tenant_id=tenant_id,
+            whatsapp_number="628000",
+            role="OWNER",
+        )
+    )
+    seed.commit()
+    seed.close()
+
+    payload = main.SaveTransactionRequest(
+        tenant_id=str(tenant_id),
+        user_id=str(user_id),
+        items=[{"item": "Kopi", "quantity": 1, "price": 10000}],
+    )
+    key = "race-key"
+    expected_hash = main._idempotency_payload_hash(payload)
+
+    endpoint_ready = threading.Event()
+    winner_committed = threading.Event()
+    outcome = {}
+
+    real_commit = Session.commit
+
+    def commit_hook(self, *args, **kwargs):
+        if threading.current_thread().name == "race-endpoint":
+            endpoint_ready.set()
+            assert winner_committed.wait(timeout=10), "winner never committed"
+        return real_commit(self, *args, **kwargs)
+
+    mocker.patch.object(Session, "commit", autospec=True, side_effect=commit_hook)
+
+    def run_endpoint():
+        session = RaceSession()
+        try:
+            outcome["response"] = main.save_transaction(
+                payload=payload,
+                db=session,
+                idempotency_key=key,
+                _token=None,
+            )
+        except BaseException as exc:  # surfaced in the test thread below
+            outcome["error"] = exc
+        finally:
+            session.close()
+
+    thread = threading.Thread(target=run_endpoint, name="race-endpoint")
+    thread.start()
+    winner_id = None
+    try:
+        assert endpoint_ready.wait(timeout=10), "endpoint never reached commit"
+        winner = Transaction(
+            tenant_id=tenant_id,
+            recorded_by=user_id,
+            type=TransactionTypeEnum.EXPENSE,
+            amount=10000,
+            category="Race",
+            description="concurrent winner",
+            idempotency_key=key,
+            idempotency_hash=winner_hash or expected_hash,
+        )
+        winner_session = RaceSession()
+        winner_session.add(winner)
+        winner_session.commit()
+        winner_id = str(winner.id)
+        winner_session.close()
+    finally:
+        winner_committed.set()
+    thread.join(timeout=10)
+
+    assert not thread.is_alive()
+    return outcome, winner_id
+
+
+def test_idempotency_integrity_error_recovers_winner_row(
+    setup_test_data, tmp_path, mocker
+):
+    outcome, winner_id = _race_with_concurrent_winner(
+        setup_test_data, tmp_path, mocker, winner_hash=None
+    )
+
+    assert "error" not in outcome, outcome.get("error")
+    assert outcome["response"]["transaction"]["transaction_id"] == winner_id
+
+
+def test_idempotency_integrity_error_hash_mismatch_conflicts(
+    setup_test_data, tmp_path, mocker
+):
+    outcome, _ = _race_with_concurrent_winner(
+        setup_test_data, tmp_path, mocker, winner_hash="different-payload-hash"
+    )
+
+    error = outcome.get("error")
+    assert error is not None
+    assert error.status_code == 409
+    assert "payload berbeda" in error.detail
