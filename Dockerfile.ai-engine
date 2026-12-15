@@ -3,8 +3,10 @@ FROM python:3.11-slim
 WORKDIR /app
 ENV PYTHONPATH=/app
 
-COPY agora_requirements.txt .
-RUN pip install --no-cache-dir -r agora_requirements.txt
+# Hashed lock generated with `uv pip compile --generate-hashes
+# --python-version 3.11 agora_requirements.txt` (matches this base image).
+COPY agora_requirements.txt requirements.lock ./
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 
 # Copy entire source code
 COPY . .

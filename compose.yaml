@@ -8,7 +8,9 @@ services:
     environment:
       NODE_ENV: production
       AI_ENGINE_BASE_URL: http://ai-engine:8000
-      AI_ENGINE_TOKEN: ${AI_ENGINE_TOKEN:-}
+      # Interpolated from ./.env; no empty-string default so an unset
+      # value never silently overrides a configured token.
+      AI_ENGINE_TOKEN: ${AI_ENGINE_TOKEN}
       WWEBJS_SESSION_DIR: /app/.wwebjs_auth
     # No ports: index.js only connects out to WhatsApp and the AI engine;
     # it never starts an HTTP server.
@@ -33,10 +35,14 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: agora
-      AI_ENGINE_TOKEN: ${AI_ENGINE_TOKEN:-}
+      # AI_ENGINE_TOKEN comes from ./.env via env_file above. Do not
+      # re-declare it here: `environment:` overrides env_file, so an
+      # empty default would silently disable auth.
       OCR_RATE_LIMIT_PER_MINUTE: ${OCR_RATE_LIMIT_PER_MINUTE:-60}
     ports:
-      - "8000:8000"
+      # Engine API only needs host access for local tooling; never
+      # publish it on all interfaces.
+      - "127.0.0.1:8000:8000"
     volumes:
       - agora-storage:/app/storage
     depends_on:
@@ -66,11 +72,13 @@ services:
       NODE_ENV: development
       DEBUG: "true"
       AI_ENGINE_BASE_URL: http://ai-engine:8000
-      AI_ENGINE_TOKEN: ${AI_ENGINE_TOKEN:-}
+      AI_ENGINE_TOKEN: ${AI_ENGINE_TOKEN}
       WWEBJS_SESSION_DIR: /app/.wwebjs_auth
-    command: ["node", "--inspect=0.0.0.0:9229", "index.js"]
+    # Debugger listens on loopback only: never expose the inspector
+    # (arbitrary code execution) on all interfaces.
+    command: ["node", "--inspect=127.0.0.1:9229", "index.js"]
     ports:
-      - "9229:9229"
+      - "127.0.0.1:9229:9229"
     depends_on:
       - ai-engine
     restart: unless-stopped

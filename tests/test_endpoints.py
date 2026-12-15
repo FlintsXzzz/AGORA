@@ -395,3 +395,124 @@ def test_transaction_db_failure_returns_generic_500(setup_test_data, mocker):
 
     assert response.status_code == 500
     assert marker not in response.text
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed auth, lookup rate limit, phone ambiguity, bounds, idempotency
+# ---------------------------------------------------------------------------
+
+
+def test_protected_endpoints_fail_closed_without_token(setup_test_data, monkeypatch):
+    # Token unset and insecure mode NOT allowed: 503, never open.
+    monkeypatch.setattr("main.AI_ENGINE_TOKEN", "")
+    monkeypatch.setattr("main.AI_ENGINE_ALLOW_INSECURE", False)
+
+    response = client.post("/transactions", json=_transaction_payload(setup_test_data))
+    assert response.status_code == 503
+    assert response.json()["detail"] == "engine token not configured"
+
+    lookup = client.get(f"/users/by-whatsapp/{setup_test_data['whatsapp']}")
+    assert lookup.status_code == 503
+    assert lookup.json()["detail"] == "engine token not configured"
+
+
+def test_protected_endpoints_open_when_insecure_allowed(setup_test_data, monkeypatch):
+    monkeypatch.setattr("main.AI_ENGINE_TOKEN", "")
+    monkeypatch.setattr("main.AI_ENGINE_ALLOW_INSECURE", True)
+
+    response = client.post("/transactions", json=_transaction_payload(setup_test_data))
+    assert response.status_code == 200
+
+
+def test_lookup_rate_limit_trips(setup_test_data, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "LOOKUP_RATE_LIMIT_PER_MINUTE", 1)
+    main.reset_ocr_rate_limiter()
+    try:
+        url = f"/users/by-whatsapp/{setup_test_data['whatsapp']}"
+        assert client.get(url).status_code == 200
+        second = client.get(url)
+        assert second.status_code == 429
+        assert "terlalu banyak" in second.json()["detail"].lower()
+    finally:
+        main.reset_ocr_rate_limiter()
+
+
+def test_get_user_by_whatsapp_ambiguous_number_returns_409(db_session):
+    tenant_id = uuid.uuid4()
+    db_session.add(
+        Tenant(id=tenant_id, business_name="Ambigu", subscription_tier="FREE")
+    )
+    db_session.add_all(
+        [
+            User(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                whatsapp_number="081234567890",
+                role="OWNER",
+            ),
+            User(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                whatsapp_number="6281234567890",
+                role="OWNER",
+            ),
+        ]
+    )
+    db_session.commit()
+
+    response = client.get("/users/by-whatsapp/6281234567890")
+    assert response.status_code == 409
+    assert response.json()["detail"] == "ambiguous phone number"
+
+
+@pytest.mark.parametrize(
+    "payload_overrides",
+    [
+        {"items": [{"item": "x" * 201, "quantity": 1, "price": 1}]},
+        {"notes": "n" * 1001},
+        {"receipt_data": {"blob": "y" * 70000}},
+    ],
+)
+def test_transaction_payload_bounds_are_enforced(payload_overrides):
+    payload = {
+        "tenant_id": str(uuid.uuid4()),
+        "user_id": str(uuid.uuid4()),
+        "items": [{"item": "Kopi", "quantity": 1, "price": 10000}],
+    }
+    payload.update(payload_overrides)
+
+    response = client.post("/transactions", json=payload)
+    assert response.status_code == 422
+
+
+def test_integrity_error_without_idempotency_key_is_not_replayed(
+    setup_test_data, db_session, mocker
+):
+    from sqlalchemy.exc import IntegrityError
+
+    # A pre-existing NULL-key row for the same tenant is exactly what
+    # the old recovery query (`idempotency_key == None` -> IS NULL)
+    # would have mistaken for the concurrent winner.
+    old = Transaction(
+        tenant_id=uuid.UUID(setup_test_data["tenant_id"]),
+        recorded_by=uuid.UUID(setup_test_data["user_id"]),
+        type=TransactionTypeEnum.EXPENSE,
+        amount=1,
+        category="Old",
+        description="old row",
+    )
+    db_session.add(old)
+    db_session.commit()
+    old_id = str(old.id)
+
+    mocker.patch(
+        "sqlalchemy.orm.Session.commit",
+        side_effect=IntegrityError("INSERT", {}, Exception("duplicate")),
+    )
+
+    response = client.post("/transactions", json=_transaction_payload(setup_test_data))
+
+    assert response.status_code == 500
+    assert old_id not in response.text

@@ -7,7 +7,7 @@ from fastapi import (
     Header,
     Request,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from database import engine, get_db
@@ -26,32 +26,64 @@ from datetime import datetime, timezone
 from pathlib import Path
 import threading
 from dotenv import load_dotenv
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 
 # Memuat variabel environment
 load_dotenv()
 
 logger = logging.getLogger("agora.ai_engine")
 
-# Shared secret protecting the engine API. When empty, the API is open
-# (trusted-network / local-dev mode) and a loud warning is logged at startup.
+
+def _safe_log_value(value) -> str:
+    """Neutralize CR/LF (log-injection) in client-controlled strings."""
+    return str(value).replace("\r", "_").replace("\n", "_")
+
+
+# Shared secret protecting the engine API. When empty the API fails
+# closed (503) unless AI_ENGINE_ALLOW_INSECURE opts into the old open
+# trusted-network / local-dev mode.
 AI_ENGINE_TOKEN = os.getenv("AI_ENGINE_TOKEN", "")
 AI_ENGINE_TOKEN_HEADER = "X-AI-Engine-Token"
+# Fail-closed by default: with no token configured the protected
+# endpoints return 503 unless the operator explicitly opts into the
+# old open (trusted-network / local-dev) mode.
+AI_ENGINE_ALLOW_INSECURE = os.getenv("AI_ENGINE_ALLOW_INSECURE", "0") == "1"
 
-# Fixed-window, per-client rate limit for the (paid) OCR endpoint.
+# Fixed-window, per-client rate limits (in-process, per worker).
 OCR_RATE_LIMIT_PER_MINUTE = int(os.getenv("OCR_RATE_LIMIT_PER_MINUTE", "60"))
+LOOKUP_RATE_LIMIT_PER_MINUTE = int(os.getenv("LOOKUP_RATE_LIMIT_PER_MINUTE", "60"))
 # Only trust X-Forwarded-For when the engine sits behind a reverse proxy
 # you control; otherwise the header is client-controlled and spoofable.
 AI_ENGINE_TRUST_PROXY = os.getenv("AI_ENGINE_TRUST_PROXY", "0") == "1"
-_OCR_RATE_WINDOW_SECONDS = 60.0
-_ocr_rate_state: dict[str, tuple[float, int]] = {}
-_ocr_rate_lock = threading.Lock()
+_RATE_WINDOW_SECONDS = 60.0
+# Hard cap on tracked buckets so a spoofed-header flood cannot grow the
+# dict without bound; oldest windows are evicted first.
+_RATE_STATE_MAX_ENTRIES = 4096
+_rate_state: dict[str, tuple[float, int]] = {}
+_rate_lock = threading.Lock()
+
+# Upper bound on concurrent upstream OCR calls. Requests beyond the
+# limit are rejected fast (503) instead of queueing and holding
+# connections until the 30s upstream timeout.
+OCR_MAX_CONCURRENCY = int(os.getenv("OCR_MAX_CONCURRENCY", "4"))
+_ocr_semaphore = threading.BoundedSemaphore(max(1, OCR_MAX_CONCURRENCY))
 
 
 def reset_ocr_rate_limiter() -> None:
-    """Clear the OCR rate-limit state (used by tests)."""
-    with _ocr_rate_lock:
-        _ocr_rate_state.clear()
+    """Clear the rate-limit state (used by tests)."""
+    with _rate_lock:
+        _rate_state.clear()
+
+
+@contextmanager
+def _ocr_slot():
+    """Non-blocking concurrency slot around the upstream OCR call."""
+    if not _ocr_semaphore.acquire(blocking=False):
+        raise HTTPException(status_code=503, detail="OCR busy")
+    try:
+        yield
+    finally:
+        _ocr_semaphore.release()
 
 
 def _client_key(request: Request) -> str:
@@ -70,38 +102,77 @@ def _client_key(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def _check_ocr_rate_limit(request: Request) -> None:
-    """Small in-process fixed-window limiter keyed by client host.
+def _evict_rate_state(now: float) -> None:
+    """Drop expired buckets and cap the dict size (caller holds the lock)."""
+    expired = [
+        key
+        for key, (window_start, _) in _rate_state.items()
+        if now - window_start >= _RATE_WINDOW_SECONDS
+    ]
+    for key in expired:
+        del _rate_state[key]
 
-    A value of 0 (or negative) disables the limit.
+    overflow = len(_rate_state) - _RATE_STATE_MAX_ENTRIES
+    if overflow > 0:
+        oldest = sorted(_rate_state.items(), key=lambda item: item[1][0])
+        for key, _ in oldest[:overflow]:
+            del _rate_state[key]
+
+
+def _check_rate_limit(request: Request, bucket: str, limit: int, detail: str) -> None:
+    """Fixed-window limiter: exactly ``limit`` requests per window, then 429.
+
+    A value of 0 (or negative) disables the limit. State is pruned on
+    every check (expired windows, then an oldest-first cap).
     """
-    if OCR_RATE_LIMIT_PER_MINUTE <= 0:
+    if limit <= 0:
         return
-    host = _client_key(request)
+    key = f"{bucket}:{_client_key(request)}"
     now = time.monotonic()
-    with _ocr_rate_lock:
-        window_start, count = _ocr_rate_state.get(host, (now, 0))
-        if now - window_start >= _OCR_RATE_WINDOW_SECONDS:
+    with _rate_lock:
+        window_start, count = _rate_state.get(key, (now, 0))
+        if now - window_start >= _RATE_WINDOW_SECONDS:
             window_start, count = now, 0
-        count += 1
-        _ocr_rate_state[host] = (window_start, count)
-    if count > OCR_RATE_LIMIT_PER_MINUTE:
-        raise HTTPException(
-            status_code=429,
-            detail="Terlalu banyak permintaan OCR. Mohon coba lagi sebentar lagi.",
-        )
+        if count >= limit:
+            raise HTTPException(status_code=429, detail=detail)
+        _rate_state[key] = (window_start, count + 1)
+        _evict_rate_state(now)
+
+
+def _check_ocr_rate_limit(request: Request) -> None:
+    _check_rate_limit(
+        request,
+        "ocr",
+        OCR_RATE_LIMIT_PER_MINUTE,
+        "Terlalu banyak permintaan OCR. Mohon coba lagi sebentar lagi.",
+    )
+
+
+def _check_lookup_rate_limit(request: Request) -> None:
+    _check_rate_limit(
+        request,
+        "lookup",
+        LOOKUP_RATE_LIMIT_PER_MINUTE,
+        "Terlalu banyak permintaan pencarian pengguna. Mohon coba lagi sebentar lagi.",
+    )
 
 
 def require_engine_token(
     x_ai_engine_token: str | None = Header(default=None, alias=AI_ENGINE_TOKEN_HEADER),
 ) -> None:
-    """Enforce the shared-secret header when AI_ENGINE_TOKEN is configured.
+    """Enforce the shared-secret header on protected endpoints.
 
-    Constant-time comparison avoids leaking the token through timing.
-    When the token is unset the engine stays open for local development.
+    * Token configured: constant-time comparison (401 on mismatch).
+    * Token unset: fail closed with 503 unless AI_ENGINE_ALLOW_INSECURE=1
+      was explicitly set for trusted-network / local development.
     """
     if not AI_ENGINE_TOKEN:
-        return
+        if AI_ENGINE_ALLOW_INSECURE:
+            return
+        raise HTTPException(
+            status_code=503,
+            detail="engine token not configured",
+        )
     if not hmac.compare_digest(x_ai_engine_token or "", AI_ENGINE_TOKEN):
         raise HTTPException(
             status_code=401,
@@ -112,14 +183,31 @@ def require_engine_token(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if not AI_ENGINE_TOKEN:
-        logger.warning(
-            "AI_ENGINE_TOKEN is not set: the AI engine API is UNAUTHENTICATED. "
-            "Run it only on a trusted network or loopback interface."
-        )
+        if AI_ENGINE_ALLOW_INSECURE:
+            logger.error(
+                "AI_ENGINE_TOKEN is not set and AI_ENGINE_ALLOW_INSECURE=1: "
+                "the AI engine API is UNAUTHENTICATED. Use only on a trusted "
+                "network or loopback interface."
+            )
+        else:
+            logger.error(
+                "AI_ENGINE_TOKEN is not set: protected endpoints will return "
+                "503 until it is configured (or AI_ENGINE_ALLOW_INSECURE=1 "
+                "for local development)."
+            )
     yield
 
 
-app = FastAPI(title="AGORA AI Engine", lifespan=lifespan)
+# Interactive docs are disabled when the engine is token-protected so the
+# API surface is not advertised on a deployment; local dev keeps them.
+_DOCS_ENABLED = not AI_ENGINE_TOKEN
+app = FastAPI(
+    title="AGORA AI Engine",
+    lifespan=lifespan,
+    docs_url="/docs" if _DOCS_ENABLED else None,
+    redoc_url="/redoc" if _DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if _DOCS_ENABLED else None,
+)
 
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
 if not NVIDIA_API_KEY:
@@ -133,18 +221,28 @@ NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 MAX_RECEIPT_IMAGE_BYTES = 10 * 1024 * 1024
 
 
-def _has_known_image_signature(data: bytes) -> bool:
-    """Sniff the actual image format from magic bytes.
+def _sniff_image_mime(data: bytes) -> str | None:
+    """Derive the real image MIME type from magic bytes.
 
     The Content-Type header is client-controlled, so a text file
     labelled image/jpeg would otherwise be forwarded to the vision
-    model as a malformed image data-URL.
+    model as a malformed image data-URL. The derived type (not the
+    declared one) is what goes into the data-URL.
     """
-    if data[:3] == b"\xff\xd8\xff" or data[:8] == b"\x89PNG\r\n\x1a\n":
-        return True
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
     if data[:6] in (b"GIF87a", b"GIF89a"):
-        return True
-    return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _has_known_image_signature(data: bytes) -> bool:
+    """Backward-compatible boolean wrapper around ``_sniff_image_mime``."""
+    return _sniff_image_mime(data) is not None
 
 
 def normalize_ocr_payload(extracted_text: str) -> dict:
@@ -492,8 +590,11 @@ def validate_ocr_output(payload: dict) -> dict:
     return _build_ocr_output(payload, normalized_items, total_amount)
 
 
+MAX_RECEIPT_DATA_BYTES = 65536
+
+
 class TransactionItem(BaseModel):
-    item: str = Field(..., min_length=1)
+    item: str = Field(..., min_length=1, max_length=200)
     quantity: int = Field(..., ge=1)
     price: float = Field(..., ge=0)
 
@@ -505,13 +606,26 @@ class SaveTransactionRequest(BaseModel):
     receipt_filename: str | None = None
     items: list[TransactionItem] | None = None
     total_amount: float | None = Field(default=None, ge=0)
-    notes: str | None = None
+    notes: str | None = Field(default=None, max_length=1000)
     merchant_name: str | None = None
     category: str | None = None
     transaction_date: str | None = None
     payment_method: str | None = None
     currency: str | None = "IDR"
     receipt_data: dict | None = None
+
+    @field_validator("receipt_data")
+    @classmethod
+    def _receipt_data_within_limit(cls, value: dict | None) -> dict | None:
+        """Bound the opaque OCR blob so one request cannot exhaust memory."""
+        if value is None:
+            return value
+        serialized = json.dumps(value, default=str)
+        if len(serialized.encode("utf-8")) > MAX_RECEIPT_DATA_BYTES:
+            raise ValueError(
+                f"receipt_data melebihi batas {MAX_RECEIPT_DATA_BYTES} byte."
+            )
+        return value
 
 
 def _idempotency_payload_hash(payload: SaveTransactionRequest) -> str:
@@ -603,6 +717,23 @@ def normalize_items_from_receipt_data(
     return normalized_items
 
 
+def normalize_phone(number: str) -> str:
+    """Canonical Indonesian MSISDN: digits only, country code 62.
+
+    ``0812...`` and the bare national ``812...`` both become ``62812...``.
+    Storage is not yet canonicalized (follow-up migration); this is only
+    used to widen lookups and detect ambiguity.
+    """
+    digits = re.sub(r"\D", "", str(number or ""))
+    if not digits:
+        return ""
+    if digits.startswith("0"):
+        return "62" + digits[1:]
+    if not digits.startswith("62"):
+        return "62" + digits
+    return digits
+
+
 @app.get("/")
 def read_root():
     return {"message": "AGORA AI Engine is running securely."}
@@ -611,29 +742,39 @@ def read_root():
 @app.get("/users/by-whatsapp/{number}")
 def get_user_by_whatsapp(
     number: str,
+    request: Request,
     db: Session = Depends(get_db),
     _token: None = Depends(require_engine_token),
 ):
+    _check_lookup_rate_limit(request)
     cleaned = re.sub(r"[^\d]", "", number)
     # Try the number as given, then the 62<->0 trunk variants, then the
     # bare national form (stored numbers are often registered without
-    # either prefix, e.g. "81234567890").
+    # either prefix, e.g. "81234567890"), then the canonical form.
     candidates = [cleaned]
     if cleaned.startswith("62"):
         candidates += ["0" + cleaned[2:], cleaned[2:]]
     elif cleaned.startswith("0"):
         candidates += ["62" + cleaned[1:], cleaned[1:]]
+    canonical = normalize_phone(cleaned)
+    if canonical:
+        candidates.append(canonical)
 
-    user = None
+    # Collect every match across the candidate variants: two rows that
+    # represent the same subscriber under different prefixes are
+    # ambiguous, and silently picking the first one could resolve to
+    # the wrong tenant/user.
+    matches: dict = {}
     for candidate in dict.fromkeys(candidates):
-        user = (
-            db.query(models.User)
-            .filter(models.User.whatsapp_number == candidate)
-            .first()
-        )
-        if user:
-            break
+        for user in (
+            db.query(models.User).filter(models.User.whatsapp_number == candidate).all()
+        ):
+            matches[user.id] = user
 
+    if len(matches) > 1:
+        raise HTTPException(status_code=409, detail="ambiguous phone number")
+
+    user = next(iter(matches.values()), None)
     if not user:
         raise HTTPException(
             status_code=404, detail="User tidak terdaftar dalam sistem."
@@ -766,6 +907,12 @@ def save_transaction(
             # Concurrent request with the same key won the race: return
             # the row it inserted instead of failing or duplicating.
             db.rollback()
+            if idempotency_key is None:
+                # No key means no legitimate duplicate-recovery lookup:
+                # querying idempotency_key == None would return the first
+                # unrelated NULL-key row for this tenant. Surface the
+                # failure instead.
+                raise
             existing = (
                 db.query(models.Transaction)
                 .filter(
@@ -821,7 +968,8 @@ def extract_receipt(
                 status_code=415,
                 detail="Format file tidak didukung. Kirimkan gambar (JPEG/PNG/WebP).",
             )
-        if not _has_known_image_signature(file_bytes):
+        derived_mime = _sniff_image_mime(file_bytes)
+        if derived_mime is None:
             raise HTTPException(
                 status_code=415,
                 detail="Format file tidak didukung. Kirimkan gambar (JPEG/PNG/WebP) yang valid.",
@@ -852,7 +1000,9 @@ def extract_receipt(
                         {
                             "type": "image_url",
                             "image_url": {
-                                "url": f"data:{file.content_type};base64,{base64_image}"
+                                # Derived from magic bytes, never the
+                                # client-supplied Content-Type.
+                                "url": f"data:{derived_mime};base64,{base64_image}"
                             },
                         },
                     ],
@@ -863,11 +1013,15 @@ def extract_receipt(
         }
 
         # 4. Mengeksekusi request ke server NVIDIA
-        logger.info("Meneruskan task OCR ke NVIDIA untuk file: %s", file.filename)
+        logger.info(
+            "Meneruskan task OCR ke NVIDIA untuk file: %s",
+            _safe_log_value(file.filename),
+        )
         try:
-            response = requests.post(
-                NVIDIA_API_URL, headers=headers, json=payload, timeout=30
-            )
+            with _ocr_slot():
+                response = requests.post(
+                    NVIDIA_API_URL, headers=headers, json=payload, timeout=30
+                )
         except requests.exceptions.RequestException as req_err:
             logger.warning("Error koneksi ke NVIDIA: %s", req_err)
             raise HTTPException(

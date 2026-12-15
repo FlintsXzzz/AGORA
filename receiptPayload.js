@@ -73,6 +73,23 @@ function buildIdempotencyKey(messageId, phoneNumber) {
     return `wa-${encodeURIComponent(String(messageId) + suffix)}`.slice(0, 255);
 }
 
+// Mask a phone number for logs: keep only the last two digits.
+// Non-strings (null, objects, numbers) are reduced to a safe token
+// rather than stringified, so no PII can leak through coercion.
+function maskPhone(phone) {
+    if (typeof phone !== 'string') {
+        return 'unknown';
+    }
+    const digits = phone.replace(/\D/g, '');
+    if (!digits) {
+        return 'unknown';
+    }
+    if (digits.length <= 2) {
+        return '*'.repeat(digits.length);
+    }
+    return '*'.repeat(digits.length - 2) + digits.slice(-2);
+}
+
 function isSessionError(error) {
     const message = String((error && error.message) || '').toLowerCase();
     return message.includes('auth') || message.includes('session');
@@ -89,4 +106,4 @@ async function safeReply(msg, text) {
     }
 }
 
-module.exports = { normalizeReceiptItems, parseReceiptPayload, buildIdempotencyKey, isSessionError, safeReply };
+module.exports = { normalizeReceiptItems, parseReceiptPayload, buildIdempotencyKey, isSessionError, safeReply, maskPhone };

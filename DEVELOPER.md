@@ -51,6 +51,14 @@ requires the `X-AI-Engine-Token` header (constant-time comparison,
 401 otherwise). The Node gateway (`index.js`) sends the header when the
 same env var is present.
 
+When `AI_ENGINE_TOKEN` is **unset** the engine now fails closed: the
+protected endpoints return `503 {"detail": "engine token not configured"}`
+instead of running open. For local development only, set
+`AI_ENGINE_ALLOW_INSECURE=1` to restore the old open behaviour (an
+ERROR is logged at startup). Interactive docs (`/docs`, `/redoc`,
+`/openapi.json`) are served only in that unauthenticated dev mode; they
+are disabled whenever a token is configured.
+
 `POST /transactions` accepts an optional `Idempotency-Key` header. A
 replay with the same key and the same payload for the same tenant
 returns the original transaction (200) instead of inserting a duplicate.
@@ -65,13 +73,16 @@ uniqueness is enforced by
 
 | Variable | Used by | Default | Notes |
 |----------|---------|---------|-------|
-| `AI_ENGINE_TOKEN` | `main.py`, `index.js` | unset | Shared secret; unset = open API (dev) |
+| `AI_ENGINE_TOKEN` | `main.py`, `index.js` | unset | Shared secret; unset = fail closed (503) unless insecure mode is allowed |
+| `AI_ENGINE_ALLOW_INSECURE` | `main.py` | `0` | `1` = allow the API without a token (local dev only; ERROR is logged) |
 | `POSTGRES_PASSWORD` | `compose.yaml`, `database.py` | **required** unless `DATABASE_URL` is set | Compose fails loudly if unset |
 | `POSTGRES_USER` | `database.py` | `postgres` | DSN user (percent-encoded) |
 | `POSTGRES_HOST` | `database.py` | `localhost` | DSN host |
 | `POSTGRES_PORT` | `database.py` | `5432` | DSN port |
 | `POSTGRES_DB` | `database.py` | `agora` | DSN database name |
-| `OCR_RATE_LIMIT_PER_MINUTE` | `main.py` | `60` | Per-host fixed window; `0` disables |
+| `OCR_RATE_LIMIT_PER_MINUTE` | `main.py` | `60` | Per-host fixed window on `/extract-receipt`; `0` disables |
+| `LOOKUP_RATE_LIMIT_PER_MINUTE` | `main.py` | `60` | Per-host fixed window on `/users/by-whatsapp`; `0` disables |
+| `OCR_MAX_CONCURRENCY` | `main.py` | `4` | Max concurrent upstream OCR calls; excess requests get a fast `503 OCR busy` |
 | `AI_ENGINE_TRUST_PROXY` | `main.py` | `0` | `1` = rate-limit key from first `X-Forwarded-For` entry (only behind a proxy you control) |
 | `NVIDIA_API_KEY` | `main.py` | **required** | Startup aborts if missing |
 | `NVIDIA_API_URL` | `main.py` | hardcoded | NVIDIA NIM chat completions endpoint (currently a constant in `main.py`) |
@@ -81,17 +92,43 @@ uniqueness is enforced by
 
 ## Trust model
 
-When `AI_ENGINE_TOKEN` is unset the AI Engine is **unauthenticated** and
-must only be reachable on a trusted network or loopback interface
-(a warning is logged at startup). Set the token for anything shared.
+The AI Engine is fail-closed: without `AI_ENGINE_TOKEN` the protected
+endpoints answer `503` unless `AI_ENGINE_ALLOW_INSECURE=1` is set
+explicitly (local dev; the API is then unauthenticated and must only be
+reachable on a trusted network or loopback interface, and an ERROR is
+logged at startup). Set the token for anything shared.
 The gateway → engine hop carrying that token must run over TLS or a
 private-only network; in `compose.yaml` the Docker network is the
 boundary (the token is not encrypted in transit inside it).
 
-`POST /extract-receipt` is additionally rate limited per client host, but
-the in-process limiter is per worker process. `X-Forwarded-For` is only
-honoured when `AI_ENGINE_TRUST_PROXY=1`; otherwise the socket peer is
-used, so clients cannot dodge the limit by spoofing the header.
+In `compose.yaml` the engine API and the debug inspector are published on
+loopback only (`127.0.0.1`). `AI_ENGINE_TOKEN` for the engine comes from
+`./.env` via `env_file`; do not re-declare it under `environment:` (that
+overrides `env_file` and an empty value would silently disable auth).
+The gateway and debug services interpolate it from the same `.env`.
+
+`POST /extract-receipt` and `GET /users/by-whatsapp/{number}` are rate
+limited per client host, but the in-process limiter is per worker
+process and its state is capped (expired windows are pruned, oldest
+first beyond the cap). `X-Forwarded-For` is only honoured when
+`AI_ENGINE_TRUST_PROXY=1`; otherwise the socket peer is used. When the
+flag **is** enabled, the leftmost XFF entry is trusted verbatim and is
+therefore spoofable by any client that can reach the engine directly:
+only enable it behind a reverse proxy that overwrites the header.
+
+`/extract-receipt` also caps concurrent upstream OCR calls
+(`OCR_MAX_CONCURRENCY`); extra requests are rejected immediately with
+`503 OCR busy` rather than queuing.
+
+### Phone-number lookup
+
+`/users/by-whatsapp/{number}` tries the number as given plus the
+`62`/`0`/bare-national variants and the canonical form
+(`normalize_phone`: digits only, `0…` → `62…`). If the variants match more
+than one distinct user the endpoint returns `409 ambiguous phone number`
+instead of silently picking the first row. Stored numbers are **not yet
+canonicalized**; a data migration to normalize `users.whatsapp_number` is
+deferred (follow-up).
 
 ## Accepted-but-ignored request fields
 
@@ -103,12 +140,22 @@ current schema has no columns for them, so they are not persisted
 
 ## Tests
 
-- Python: install deps and run pytest
+- Python: install dev deps and run pytest
 
   ```bash
-  python -m pip install -r agora_requirements.txt
+  python -m pip install -r requirements-dev.txt
   pytest
   ```
+
+- Gateway helpers: `node --test tests/*.test.js`
+
+## Dependency lock
+
+`requirements.lock` is the hashed lock of `agora_requirements.txt`
+(generated with `uv pip compile --generate-hashes --python-version 3.11`).
+`Dockerfile.ai-engine` installs from it with `pip --require-hashes`; the
+CI test job still installs `requirements-dev.txt` for tooling. Regenerate
+after changing `agora_requirements.txt`.
 
 ## CI
 
