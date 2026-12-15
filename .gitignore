@@ -15,6 +15,7 @@ node_modules/
 .vscode/
 
 # Python caches and local output
+.venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/

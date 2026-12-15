@@ -137,3 +137,35 @@ def test_get_user_by_whatsapp_bare_national_number_fallback(db_session):
         response = client.get(f"/users/by-whatsapp/{lookup}")
         assert response.status_code == 200, lookup
         assert response.json()["user_id"] == str(user_id)
+
+
+def test_transaction_tenant_isolation_matrix(db_session):
+    # Two tenants, each with one user. A user may only record against
+    # their own tenant: cross-tenant is rejected and writes nothing,
+    # same-tenant succeeds.
+    tenant_a, tenant_b = uuid.uuid4(), uuid.uuid4()
+    user_a, user_b = uuid.uuid4(), uuid.uuid4()
+    db_session.add_all([
+        Tenant(id=tenant_a, business_name="A", subscription_tier="FREE"),
+        Tenant(id=tenant_b, business_name="B", subscription_tier="FREE"),
+        User(id=user_a, tenant_id=tenant_a, whatsapp_number="628111", role="OWNER"),
+        User(id=user_b, tenant_id=tenant_b, whatsapp_number="628222", role="OWNER"),
+    ])
+    db_session.commit()
+
+    cross = client.post("/transactions", json={
+        "tenant_id": str(tenant_b),
+        "user_id": str(user_a),
+        "items": [{"item": "Kopi", "quantity": 1, "price": 10000}],
+    })
+    assert cross.status_code == 400
+    assert db_session.query(Transaction).filter_by(tenant_id=tenant_b).first() is None
+
+    same = client.post("/transactions", json={
+        "tenant_id": str(tenant_b),
+        "user_id": str(user_b),
+        "items": [{"item": "Teh", "quantity": 1, "price": 5000}],
+    })
+    assert same.status_code == 200
+    assert same.json()["transaction"]["tenant_id"] == str(tenant_b)
+    assert db_session.query(Transaction).filter_by(tenant_id=tenant_b).count() == 1

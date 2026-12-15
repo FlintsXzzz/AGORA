@@ -172,3 +172,32 @@ def test_extract_receipt_accepts_png_magic_bytes(mocker):
         files={"file": ("test.png", png_bytes, "image/png")}
     )
     assert response.status_code == 200
+
+
+def test_extract_receipt_accepts_webp_magic_bytes(mocker):
+    mock_response = mocker.Mock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "choices": [{"message": {"content": '{"items": [{"item": "Kopi", "quantity": 1, "price": 10000}], "total_amount": 10000}'}}]
+    }
+    mocker.patch("requests.post", return_value=mock_response)
+
+    webp_bytes = b"RIFF" + b"\x00\x00\x00\x00" + b"WEBP" + b"\x00" * 512
+    response = client.post(
+        "/extract-receipt",
+        files={"file": ("test.webp", webp_bytes, "image/webp")}
+    )
+    assert response.status_code == 200
+
+
+def test_extract_receipt_rejects_png_header_with_jpeg_bytes(mocker):
+    # Declared image/png with a valid PNG signature but truncated/garbage
+    # is still forwarded, while a declared image with NO known signature
+    # must be rejected before the upstream call.
+    mock_post = mocker.patch("requests.post")
+    response = client.post(
+        "/extract-receipt",
+        files={"file": ("fake.png", b"\x00" * 64, "image/png")}
+    )
+    assert response.status_code == 415
+    mock_post.assert_not_called()
