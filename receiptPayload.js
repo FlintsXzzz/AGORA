@@ -58,6 +58,21 @@ function parseReceiptPayload(rawPayload) {
     return { items: [], total_amount: 0 };
 }
 
+// Deterministic idempotency key for a saved transaction: the same
+// WhatsApp message (from the same number) always maps to the same key,
+// so retries after a timeout cannot insert the transaction twice.
+// encodeURIComponent keeps the value header-safe and collision-resistant
+// (distinct ids cannot collapse into the same key). Missing message id
+// (e.g. odd message shapes) yields null so the caller sends no header.
+function buildIdempotencyKey(messageId, phoneNumber) {
+    if (!messageId) {
+        return null;
+    }
+
+    const suffix = phoneNumber ? `:${phoneNumber}` : '';
+    return `wa-${encodeURIComponent(String(messageId) + suffix)}`.slice(0, 255);
+}
+
 function isSessionError(error) {
     const message = String((error && error.message) || '').toLowerCase();
     return message.includes('auth') || message.includes('session');
@@ -74,4 +89,4 @@ async function safeReply(msg, text) {
     }
 }
 
-module.exports = { normalizeReceiptItems, parseReceiptPayload, isSessionError, safeReply };
+module.exports = { normalizeReceiptItems, parseReceiptPayload, buildIdempotencyKey, isSessionError, safeReply };

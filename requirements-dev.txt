@@ -1,0 +1,7 @@
+-r agora_requirements.txt
+
+# ── Testing ───────────────────────────────────────────────────────────────────
+pytest
+pytest-asyncio
+pytest-mock
+pytest-cov

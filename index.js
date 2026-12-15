@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 const FormData = require('form-data');
+const { buildIdempotencyKey } = require('./receiptPayload');
 
 const SESSION_DIR = process.env.WWEBJS_SESSION_DIR || path.resolve(process.cwd(), '.wwebjs_auth');
 const AI_ENGINE_BASE_URL = process.env.AI_ENGINE_BASE_URL || 'http://ai-engine:8000';
@@ -160,8 +161,12 @@ client.on('message', async msg => {
         }
 
         // Helper: simpan transaksi ke service penyimpanan
-        async function saveTransactionToStore(payload) {
-            const resp = await axios.post(SAVE_TRANSACTION_URL, payload, { timeout: 120000, headers: AI_ENGINE_HEADERS });
+        async function saveTransactionToStore(payload, idempotencyKey) {
+            const headers = { ...AI_ENGINE_HEADERS };
+            if (idempotencyKey) {
+                headers['Idempotency-Key'] = idempotencyKey;
+            }
+            const resp = await axios.post(SAVE_TRANSACTION_URL, payload, { timeout: 120000, headers });
             return resp.data;
         }
 
@@ -218,7 +223,9 @@ client.on('message', async msg => {
                 notes: `Receipt processed from WhatsApp at ${new Date().toISOString()}`
             };
 
-            const saveResp = await saveTransactionToStore(saveTransactionPayload);
+            const messageId = (msg.id && (msg.id._serialized || msg.id.id)) || null;
+            const idempotencyKey = buildIdempotencyKey(messageId, phoneNumber);
+            const saveResp = await saveTransactionToStore(saveTransactionPayload, idempotencyKey);
 
             console.log('✅ Transaksi berhasil disimpan:', saveResp);
             const transactionId = saveResp?.transaction?.transaction_id || saveResp?.transaction_id || 'unknown';

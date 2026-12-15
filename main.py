@@ -367,6 +367,43 @@ def fallback_parse_items(payload: dict) -> list[dict]:
     return deduped_items
 
 
+# Top-level OCR fields the gateway and /transactions consumer actually read
+# (receiptPayload.js + normalize_items_from_receipt_data). The vision model's
+# JSON is untrusted input: spreading it wholesale let arbitrary keys (e.g.
+# "admin": true or a huge nested blob) ride along in the API response, so the
+# output is rebuilt from this explicit allowlist instead.
+_OCR_TEXT_FIELDS = (
+    "merchant_name",
+    "category",
+    "transaction_date",
+    "payment_method",
+    "notes",
+    "raw_text",
+)
+
+
+def _build_ocr_output(
+    payload: dict, normalized_items: list[dict], total_amount: float
+) -> dict:
+    """Construct the OCR response from an explicit field allowlist."""
+    currency = payload.get("currency")
+    if not isinstance(currency, str) or not currency.strip():
+        currency = "IDR"
+
+    output = {
+        "items": normalized_items,
+        "total_amount": total_amount,
+        "currency": currency,
+    }
+    for key in _OCR_TEXT_FIELDS:
+        value = payload.get(key)
+        # Only pass through plain non-empty strings; a nested object or a
+        # boolean under an allowed key is dropped rather than echoed back.
+        if isinstance(value, str) and value.strip():
+            output[key] = value.strip()
+    return output
+
+
 def validate_ocr_output(payload: dict) -> dict:
     if not isinstance(payload, dict):
         raise HTTPException(
@@ -452,12 +489,7 @@ def validate_ocr_output(payload: dict) -> dict:
     if total_amount < 0:
         raise HTTPException(status_code=400, detail="total_amount tidak boleh negatif.")
 
-    return {
-        **payload,
-        "items": normalized_items,
-        "total_amount": total_amount,
-        "currency": payload.get("currency") or "IDR",
-    }
+    return _build_ocr_output(payload, normalized_items, total_amount)
 
 
 class TransactionItem(BaseModel):
