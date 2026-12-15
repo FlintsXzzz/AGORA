@@ -18,9 +18,11 @@ jobs:
       - name: Install Python deps
         run: |
           python -m pip install --upgrade pip
-          if [ -f "agora_requirements.txt" ]; then pip install -r agora_requirements.txt; fi
+          # requirements-dev.txt includes the production requirements via
+          # `-r agora_requirements.txt` plus the test tooling.
+          if [ -f "requirements-dev.txt" ]; then pip install -r requirements-dev.txt; elif [ -f "agora_requirements.txt" ]; then pip install -r agora_requirements.txt; fi
       - name: Run Pytest
-        run: python -m pytest -q
+        run: python -m pytest -q --cov=main --cov=models --cov=database --cov-fail-under=80
 
   node-tests:
     runs-on: ubuntu-latest

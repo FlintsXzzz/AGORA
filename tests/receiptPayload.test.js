@@ -4,7 +4,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { normalizeReceiptItems, parseReceiptPayload, isSessionError, safeReply } = require('../receiptPayload');
+const { normalizeReceiptItems, parseReceiptPayload, buildIdempotencyKey, isSessionError, safeReply } = require('../receiptPayload');
 
 test('normalizeReceiptItems maps array payloads with fallbacks', () => {
     const items = normalizeReceiptItems([
@@ -56,6 +56,25 @@ test('parseReceiptPayload returns empty result for invalid input', () => {
     assert.deepEqual(parseReceiptPayload(null), { items: [], total_amount: 0 });
     assert.deepEqual(parseReceiptPayload('not json at all'), { items: [], total_amount: 0 });
     assert.deepEqual(parseReceiptPayload(42), { items: [], total_amount: 0 });
+});
+
+test('buildIdempotencyKey is stable for the same message and number', () => {
+    const first = buildIdempotencyKey('false_628123@c.us_ABCD', '628123');
+    const second = buildIdempotencyKey('false_628123@c.us_ABCD', '628123');
+    assert.equal(first, second);
+    assert.match(first, /^wa-/);
+});
+
+test('buildIdempotencyKey returns null when the message id is missing', () => {
+    assert.equal(buildIdempotencyKey(null, '628123'), null);
+    assert.equal(buildIdempotencyKey(undefined, '628123'), null);
+    assert.equal(buildIdempotencyKey('', '628123'), null);
+});
+
+test('buildIdempotencyKey differs for distinct messages', () => {
+    const one = buildIdempotencyKey('false_628123@c.us_AAAA', '628123');
+    const two = buildIdempotencyKey('false_628123@c.us_BBBB', '628123');
+    assert.notEqual(one, two);
 });
 
 test('isSessionError matches whatsapp session/auth failures', () => {

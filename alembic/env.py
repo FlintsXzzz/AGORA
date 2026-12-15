@@ -6,7 +6,7 @@ from sqlalchemy import pool
 
 from alembic import context
 
-from database import Base
+from database import Base, build_database_url
 import models  # noqa: F401
 
 
@@ -17,7 +17,16 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
+# Follow the same DSN logic as the app: DATABASE_URL wins verbatim,
+# otherwise the POSTGRES_* parts are assembled (percent-encoded). If
+# neither is configured, keep the alembic.ini placeholder so a command
+# that actually connects fails with an explicit URL error.
 database_url = os.getenv("DATABASE_URL")
+if not database_url:
+    try:
+        database_url = build_database_url()
+    except RuntimeError:
+        database_url = None
 if database_url:
     config.set_main_option("sqlalchemy.url", database_url)
 

@@ -10,8 +10,8 @@ services:
       AI_ENGINE_BASE_URL: http://ai-engine:8000
       AI_ENGINE_TOKEN: ${AI_ENGINE_TOKEN:-}
       WWEBJS_SESSION_DIR: /app/.wwebjs_auth
-    ports:
-      - "3000:3000"
+    # No ports: index.js only connects out to WhatsApp and the AI engine;
+    # it never starts an HTTP server.
     depends_on:
       - ai-engine
     restart: unless-stopped
@@ -70,7 +70,6 @@ services:
       WWEBJS_SESSION_DIR: /app/.wwebjs_auth
     command: ["node", "--inspect=0.0.0.0:9229", "index.js"]
     ports:
-      - "3000:3000"
       - "9229:9229"
     depends_on:
       - ai-engine

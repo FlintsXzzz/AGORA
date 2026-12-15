@@ -361,3 +361,22 @@ def test_extract_receipt_generic_500_does_not_leak_exception(mocker):
 
     assert response.status_code == 500
     assert marker not in response.text
+
+
+def test_validate_ocr_output_drops_unknown_fields():
+    from main import validate_ocr_output
+
+    result = validate_ocr_output(
+        {
+            "items": [{"item": "Kopi", "quantity": 1, "price": 10000}],
+            "total_amount": 10000,
+            "merchant_name": "Toko",
+            "admin": True,
+            "evil": {"nested": {"huge": "x" * 1000}},
+        }
+    )
+
+    assert "admin" not in result
+    assert "evil" not in result
+    assert result["merchant_name"] == "Toko"
+    assert result["items"] == [{"item": "Kopi", "quantity": 1, "price": 10000}]
