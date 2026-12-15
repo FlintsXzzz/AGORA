@@ -1,5 +1,14 @@
 import uuid
-from sqlalchemy import Column, String, Text, Numeric, Enum as SQLEnum, ForeignKey, DateTime
+from sqlalchemy import (
+    Column,
+    String,
+    Text,
+    Numeric,
+    Enum as SQLEnum,
+    ForeignKey,
+    DateTime,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import relationship
 from sqlalchemy.dialects.postgresql import UUID
 from datetime import datetime, timezone
@@ -7,13 +16,16 @@ import enum
 
 from database import Base
 
+
 class RoleEnum(str, enum.Enum):
     OWNER = "OWNER"
     EMPLOYEE = "EMPLOYEE"
 
+
 class TransactionTypeEnum(str, enum.Enum):
     INCOME = "INCOME"
     EXPENSE = "EXPENSE"
+
 
 class Tenant(Base):
     __tablename__ = "tenants"
@@ -24,6 +36,7 @@ class Tenant(Base):
 
     users = relationship("User", back_populates="tenant")
     transactions = relationship("Transaction", back_populates="tenant")
+
 
 class User(Base):
     __tablename__ = "users"
@@ -36,19 +49,42 @@ class User(Base):
     tenant = relationship("Tenant", back_populates="users")
     transactions = relationship("Transaction", back_populates="recorded_by_user")
 
+
 class Transaction(Base):
     __tablename__ = "transactions"
+    __table_args__ = (
+        # A client-supplied idempotency key is unique per tenant; NULL
+        # keys (the common case) are never considered duplicates.
+        UniqueConstraint(
+            "tenant_id",
+            "idempotency_key",
+            name="uq_transactions_tenant_idempotency_key",
+        ),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    tenant_id = Column(UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True)
+    tenant_id = Column(
+        UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True
+    )
     recorded_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
-    
-    type = Column(SQLEnum(TransactionTypeEnum), nullable=False, default=TransactionTypeEnum.EXPENSE)
+
+    type = Column(
+        SQLEnum(TransactionTypeEnum),
+        nullable=False,
+        default=TransactionTypeEnum.EXPENSE,
+    )
     amount = Column(Numeric, nullable=False)
     category = Column(String, nullable=False, default="Uncategorized")
     description = Column(Text, nullable=True)
     raw_image_url = Column(String, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    idempotency_key = Column(String, nullable=True)
+    # Fingerprint of the request payload that first used
+    # idempotency_key: a replay with the same key but different content
+    # is rejected (409) instead of silently returning the old response.
+    idempotency_hash = Column(String, nullable=True)
+    created_at = Column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
 
     tenant = relationship("Tenant", back_populates="transactions")
     recorded_by_user = relationship("User", back_populates="transactions")

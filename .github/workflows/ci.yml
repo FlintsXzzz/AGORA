@@ -35,6 +35,15 @@ jobs:
       - name: Run gateway unit tests
         run: node --test tests/*.test.js
 
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Build only (no push): proves Dockerfile.ai-engine still builds
+      # with the non-root USER and current requirements.
+      - name: Build AI Engine image
+        run: docker build -f Dockerfile.ai-engine -t agora-ai-engine:ci .
+
   node-audit:
     runs-on: ubuntu-latest
     steps:

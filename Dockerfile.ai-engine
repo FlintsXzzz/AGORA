@@ -9,7 +9,14 @@ RUN pip install --no-cache-dir -r agora_requirements.txt
 # Copy entire source code
 COPY . .
 
+# Run as a non-root user. /app/storage is created before the named
+# volume is mounted so the volume inherits appuser ownership.
+RUN useradd --create-home --uid 1000 appuser \
+    && mkdir -p /app/storage \
+    && chown -R appuser:appuser /app
+
+USER appuser
+
 EXPOSE 8000
 
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
-

@@ -8,6 +8,7 @@ services:
     environment:
       NODE_ENV: production
       AI_ENGINE_BASE_URL: http://ai-engine:8000
+      AI_ENGINE_TOKEN: ${AI_ENGINE_TOKEN:-}
       WWEBJS_SESSION_DIR: /app/.wwebjs_auth
     ports:
       - "3000:3000"
@@ -24,7 +25,16 @@ services:
       - ./.env
     environment:
       AGORA_STORAGE_DIR: /app/storage
-      DATABASE_URL: postgresql://postgres:agora@postgres:5432/agora
+      # The engine builds its DSN from these parts (database.py) with
+      # percent-encoding, so a password containing @ : / cannot corrupt
+      # the URL. DATABASE_URL would override them verbatim if set.
+      # POSTGRES_USER/PASSWORD come from .env via env_file; startup fails
+      # with a clear error if neither they nor DATABASE_URL are set.
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: agora
+      AI_ENGINE_TOKEN: ${AI_ENGINE_TOKEN:-}
+      OCR_RATE_LIMIT_PER_MINUTE: ${OCR_RATE_LIMIT_PER_MINUTE:-60}
     ports:
       - "8000:8000"
     volumes:
@@ -37,10 +47,12 @@ services:
     image: postgres:15-alpine
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: agora
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
       POSTGRES_DB: agora
     ports:
-      - "5432:5432"
+      # Postgres only needs to be reachable from the host for local
+      # tooling; never expose it on all interfaces.
+      - "127.0.0.1:5432:5432"
     volumes:
       - agora-postgres-data:/var/lib/postgresql/data
     restart: unless-stopped
@@ -54,6 +66,7 @@ services:
       NODE_ENV: development
       DEBUG: "true"
       AI_ENGINE_BASE_URL: http://ai-engine:8000
+      AI_ENGINE_TOKEN: ${AI_ENGINE_TOKEN:-}
       WWEBJS_SESSION_DIR: /app/.wwebjs_auth
     command: ["node", "--inspect=0.0.0.0:9229", "index.js"]
     ports:

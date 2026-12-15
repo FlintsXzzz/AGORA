@@ -1,33 +1,72 @@
-name: Automated npm audit fix
+name: npm audit report
+
+# Report-only: audits dependencies and opens/updates a GitHub issue when
+# high/critical vulnerabilities are found. It never edits package files,
+# commits, or opens fix PRs -- dependency changes stay a human decision.
 
 on:
   workflow_dispatch:
   schedule:
     - cron: '0 3 * * 1' # weekly on Monday at 03:00 UTC
 
+permissions:
+  contents: read
+  issues: write
+
 jobs:
-  audit-fix:
+  audit:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: '18'
+          node-version: '20'
+
       - name: Install dependencies
         run: npm ci
-      - name: Run npm audit fix (may upgrade majors)
-        run: npm audit fix --force || true
-      - name: Create Pull Request for fixes
-        uses: peter-evans/create-pull-request@v8
+
+      - name: Run npm audit (report only)
+        id: audit
+        run: |
+          set +e
+          npm audit --audit-level=high --json > npm-audit.json
+          STATUS=$?
+          set -e
+          if [ "$STATUS" -eq 0 ]; then
+            echo "vulnerable=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "vulnerable=true" >> "$GITHUB_OUTPUT"
+          fi
+          npm audit --audit-level=high || true
+
+      - name: Upload audit report
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          commit-message: "chore: npm audit fix (automated)"
-          branch: "automated/npm-audit-fix-${{ github.run_id }}"
-          title: "Automated: npm audit fix results"
-          body: |-
-            This PR contains automated dependency fixes produced by `npm audit fix --force`.
-            Please review the changelog for breaking changes and run tests before merging.
-          labels: automated, dependencies
+          name: npm-audit-report
+          path: npm-audit.json
+          if-no-files-found: ignore
+
+      - name: Open or update tracking issue
+        if: steps.audit.outputs.vulnerable == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="npm audit: high/critical vulnerabilities detected"
+          SUMMARY=$(npm audit --audit-level=high 2>&1 | tail -n 30 || true)
+          {
+            echo "Automated npm audit found high or critical vulnerabilities."
+            echo
+            echo "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "Full JSON report: artifact \`npm-audit-report\` of that run."
+            echo
+            echo '```'
+            echo "$SUMMARY"
+            echo '```'
+          } > issue-body.md
+          EXISTING=$(gh issue list --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body-file issue-body.md
+          else
+            gh issue create --title "$TITLE" --body-file issue-body.md
+          fi

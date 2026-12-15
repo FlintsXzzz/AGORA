@@ -10,6 +10,14 @@ const AI_ENGINE_BASE_URL = process.env.AI_ENGINE_BASE_URL || 'http://ai-engine:8
 const AI_ENGINE_URL = `${AI_ENGINE_BASE_URL}/extract-receipt`;
 const SAVE_TRANSACTION_URL = `${AI_ENGINE_BASE_URL}/transactions`;
 
+// Shared secret for the AI Engine. When unset the engine runs open
+// (trusted-network / dev mode) and sends no auth header.
+const AI_ENGINE_TOKEN = process.env.AI_ENGINE_TOKEN;
+const AI_ENGINE_HEADERS = AI_ENGINE_TOKEN ? { 'X-AI-Engine-Token': AI_ENGINE_TOKEN } : {};
+if (!AI_ENGINE_TOKEN) {
+    console.warn('⚠️ AI_ENGINE_TOKEN tidak diset: AI Engine tanpa autentikasi (hanya untuk jaringan tepercaya).');
+}
+
 fs.mkdirSync(SESSION_DIR, { recursive: true });
 
 const { parseReceiptPayload, isSessionError, safeReply } = require('./receiptPayload');
@@ -124,7 +132,7 @@ client.on('message', async msg => {
         const phoneNumber = sender.replace('@c.us', '');
         let userData = null;
         try {
-            const userResp = await axios.get(`${AI_ENGINE_BASE_URL}/users/by-whatsapp/${phoneNumber}`);
+            const userResp = await axios.get(`${AI_ENGINE_BASE_URL}/users/by-whatsapp/${phoneNumber}`, { headers: AI_ENGINE_HEADERS });
             userData = userResp.data;
         } catch (err) {
             if (err.response && err.response.status === 404) {
@@ -144,7 +152,7 @@ client.on('message', async msg => {
             form.append('file', buffer, { filename, contentType: mimetype });
 
             const resp = await axios.post(AI_ENGINE_URL, form, {
-                headers: { ...form.getHeaders() },
+                headers: { ...form.getHeaders(), ...AI_ENGINE_HEADERS },
                 timeout: 120000
             });
 
@@ -153,7 +161,7 @@ client.on('message', async msg => {
 
         // Helper: simpan transaksi ke service penyimpanan
         async function saveTransactionToStore(payload) {
-            const resp = await axios.post(SAVE_TRANSACTION_URL, payload, { timeout: 120000 });
+            const resp = await axios.post(SAVE_TRANSACTION_URL, payload, { timeout: 120000, headers: AI_ENGINE_HEADERS });
             return resp.data;
         }
 
