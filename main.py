@@ -1,14 +1,27 @@
-from fastapi import FastAPI, File, UploadFile, HTTPException, Depends
+from fastapi import (
+    FastAPI,
+    File,
+    UploadFile,
+    HTTPException,
+    Depends,
+    Header,
+    Request,
+)
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from database import engine, get_db
 import models
 import os
 import base64
+import hashlib
 import requests
 import json
 import uuid
 import re
+import hmac
+import logging
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 import threading
@@ -18,9 +31,91 @@ from contextlib import asynccontextmanager
 # Memuat variabel environment
 load_dotenv()
 
+logger = logging.getLogger("agora.ai_engine")
+
+# Shared secret protecting the engine API. When empty, the API is open
+# (trusted-network / local-dev mode) and a loud warning is logged at startup.
+AI_ENGINE_TOKEN = os.getenv("AI_ENGINE_TOKEN", "")
+AI_ENGINE_TOKEN_HEADER = "X-AI-Engine-Token"
+
+# Fixed-window, per-client rate limit for the (paid) OCR endpoint.
+OCR_RATE_LIMIT_PER_MINUTE = int(os.getenv("OCR_RATE_LIMIT_PER_MINUTE", "60"))
+# Only trust X-Forwarded-For when the engine sits behind a reverse proxy
+# you control; otherwise the header is client-controlled and spoofable.
+AI_ENGINE_TRUST_PROXY = os.getenv("AI_ENGINE_TRUST_PROXY", "0") == "1"
+_OCR_RATE_WINDOW_SECONDS = 60.0
+_ocr_rate_state: dict[str, tuple[float, int]] = {}
+_ocr_rate_lock = threading.Lock()
+
+
+def reset_ocr_rate_limiter() -> None:
+    """Clear the OCR rate-limit state (used by tests)."""
+    with _ocr_rate_lock:
+        _ocr_rate_state.clear()
+
+
+def _client_key(request: Request) -> str:
+    """Rate-limit bucket for a request.
+
+    Behind a trusted proxy the leftmost X-Forwarded-For entry is the
+    original client. Otherwise XFF is attacker-controlled, so the socket
+    peer is the only trustworthy identity.
+    """
+    if AI_ENGINE_TRUST_PROXY:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            first = forwarded.split(",")[0].strip()
+            if first:
+                return first
+    return request.client.host if request.client else "unknown"
+
+
+def _check_ocr_rate_limit(request: Request) -> None:
+    """Small in-process fixed-window limiter keyed by client host.
+
+    A value of 0 (or negative) disables the limit.
+    """
+    if OCR_RATE_LIMIT_PER_MINUTE <= 0:
+        return
+    host = _client_key(request)
+    now = time.monotonic()
+    with _ocr_rate_lock:
+        window_start, count = _ocr_rate_state.get(host, (now, 0))
+        if now - window_start >= _OCR_RATE_WINDOW_SECONDS:
+            window_start, count = now, 0
+        count += 1
+        _ocr_rate_state[host] = (window_start, count)
+    if count > OCR_RATE_LIMIT_PER_MINUTE:
+        raise HTTPException(
+            status_code=429,
+            detail="Terlalu banyak permintaan OCR. Mohon coba lagi sebentar lagi.",
+        )
+
+
+def require_engine_token(
+    x_ai_engine_token: str | None = Header(default=None, alias=AI_ENGINE_TOKEN_HEADER),
+) -> None:
+    """Enforce the shared-secret header when AI_ENGINE_TOKEN is configured.
+
+    Constant-time comparison avoids leaking the token through timing.
+    When the token is unset the engine stays open for local development.
+    """
+    if not AI_ENGINE_TOKEN:
+        return
+    if not hmac.compare_digest(x_ai_engine_token or "", AI_ENGINE_TOKEN):
+        raise HTTPException(
+            status_code=401,
+            detail="Token AI Engine tidak valid atau tidak disertakan.",
+        )
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if not AI_ENGINE_TOKEN:
+        logger.warning(
+            "AI_ENGINE_TOKEN is not set: the AI engine API is UNAUTHENTICATED. "
+            "Run it only on a trusted network or loopback interface."
+        )
     yield
 
 
@@ -387,6 +482,22 @@ class SaveTransactionRequest(BaseModel):
     receipt_data: dict | None = None
 
 
+def _idempotency_payload_hash(payload: SaveTransactionRequest) -> str:
+    """Stable fingerprint of a request payload for idempotency checks.
+
+    Canonical JSON (sorted keys, no whitespace) makes the hash independent
+    of field order; ``default=str`` keeps non-JSON values (e.g. Decimals)
+    from raising.
+    """
+    canonical = json.dumps(
+        payload.model_dump(),
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _unit_price(line_item: dict, quantity: int) -> float:
     """Unit price for a receipt line item.
 
@@ -466,7 +577,11 @@ def read_root():
 
 
 @app.get("/users/by-whatsapp/{number}")
-def get_user_by_whatsapp(number: str, db: Session = Depends(get_db)):
+def get_user_by_whatsapp(
+    number: str,
+    db: Session = Depends(get_db),
+    _token: None = Depends(require_engine_token),
+):
     cleaned = re.sub(r"[^\d]", "", number)
     # Try the number as given, then the 62<->0 trunk variants, then the
     # bare national form (stored numbers are often registered without
@@ -500,8 +615,28 @@ def get_user_by_whatsapp(number: str, db: Session = Depends(get_db)):
     }
 
 
+def _transaction_response(transaction: "models.Transaction") -> dict:
+    """Response payload for a saved (or replayed) transaction."""
+    return {
+        "status": "success",
+        "message": "Transaction berhasil disimpan.",
+        "transaction": {
+            "transaction_id": str(transaction.id),
+            "tenant_id": str(transaction.tenant_id),
+            "recorded_by": str(transaction.recorded_by),
+            "amount": float(transaction.amount),
+            "created_at": transaction.created_at.isoformat(),
+        },
+    }
+
+
 @app.post("/transactions")
-def save_transaction(payload: SaveTransactionRequest, db: Session = Depends(get_db)):
+def save_transaction(
+    payload: SaveTransactionRequest,
+    db: Session = Depends(get_db),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    _token: None = Depends(require_engine_token),
+):
     try:
         try:
             tenant_id = uuid.UUID(payload.tenant_id)
@@ -524,6 +659,32 @@ def save_transaction(payload: SaveTransactionRequest, db: Session = Depends(get_
                 status_code=400,
                 detail="User tidak termasuk dalam tenant tersebut.",
             )
+
+        # Idempotent replay: the same key for the same tenant returns the
+        # original transaction instead of inserting a duplicate. Reusing a
+        # key with a different payload is a client bug and returns 409.
+        idempotency_hash = (
+            _idempotency_payload_hash(payload) if idempotency_key else None
+        )
+        if idempotency_key:
+            existing = (
+                db.query(models.Transaction)
+                .filter(
+                    models.Transaction.tenant_id == tenant.id,
+                    models.Transaction.idempotency_key == idempotency_key,
+                )
+                .first()
+            )
+            if existing:
+                if existing.idempotency_hash != idempotency_hash:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            "Idempotency-Key sudah dipakai untuk permintaan "
+                            "dengan payload berbeda."
+                        ),
+                    )
+                return _transaction_response(existing)
 
         receipt_data = payload.receipt_data or {}
         normalized_items = payload.items or normalize_items_from_receipt_data(
@@ -562,33 +723,56 @@ def save_transaction(payload: SaveTransactionRequest, db: Session = Depends(get_
             or "Uncategorized",
             description=description,
             raw_image_url=payload.receipt_filename,
+            idempotency_key=idempotency_key,
+            idempotency_hash=idempotency_hash,
         )
 
         db.add(new_transaction)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            # Concurrent request with the same key won the race: return
+            # the row it inserted instead of failing or duplicating.
+            db.rollback()
+            existing = (
+                db.query(models.Transaction)
+                .filter(
+                    models.Transaction.tenant_id == tenant.id,
+                    models.Transaction.idempotency_key == idempotency_key,
+                )
+                .first()
+            )
+            if existing:
+                if existing.idempotency_hash != idempotency_hash:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            "Idempotency-Key sudah dipakai untuk permintaan "
+                            "dengan payload berbeda."
+                        ),
+                    )
+                return _transaction_response(existing)
+            raise
         db.refresh(new_transaction)
 
-        return {
-            "status": "success",
-            "message": "Transaction berhasil disimpan.",
-            "transaction": {
-                "transaction_id": str(new_transaction.id),
-                "tenant_id": str(new_transaction.tenant_id),
-                "recorded_by": str(new_transaction.recorded_by),
-                "amount": float(new_transaction.amount),
-                "created_at": new_transaction.created_at.isoformat(),
-            },
-        }
+        return _transaction_response(new_transaction)
     except HTTPException:
         raise
-    except Exception as exc:
+    except Exception:
+        logger.exception("Gagal menyimpan transaksi")
         raise HTTPException(
-            status_code=500, detail=f"Gagal menyimpan transaksi: {str(exc)}"
+            status_code=500,
+            detail="Terjadi kesalahan internal saat menyimpan transaksi.",
         )
 
 
 @app.post("/extract-receipt")
-def extract_receipt(file: UploadFile = File(...)):
+def extract_receipt(
+    request: Request,
+    file: UploadFile = File(...),
+    _token: None = Depends(require_engine_token),
+):
+    _check_ocr_rate_limit(request)
     try:
         # 1. Membaca file gambar ke dalam buffer memori
         file_bytes = file.file.read(MAX_RECEIPT_IMAGE_BYTES + 1)
@@ -647,13 +831,13 @@ def extract_receipt(file: UploadFile = File(...)):
         }
 
         # 4. Mengeksekusi request ke server NVIDIA
-        print(f"Meneruskan task OCR ke NVIDIA untuk file: {file.filename}")
+        logger.info("Meneruskan task OCR ke NVIDIA untuk file: %s", file.filename)
         try:
             response = requests.post(
                 NVIDIA_API_URL, headers=headers, json=payload, timeout=30
             )
         except requests.exceptions.RequestException as req_err:
-            print(f"Error Koneksi ke NVIDIA: {str(req_err)}")
+            logger.warning("Error koneksi ke NVIDIA: %s", req_err)
             raise HTTPException(
                 status_code=502,
                 detail="Koneksi ke server OCR gagal atau timeout. Mohon coba lagi nanti.",
@@ -661,7 +845,11 @@ def extract_receipt(file: UploadFile = File(...)):
 
         # 5. Evaluasi dan Error Handling
         if response.status_code != 200:
-            print(f"Error Response dari NVIDIA: {response.text}")
+            logger.warning(
+                "Error response dari NVIDIA (%s): %s",
+                response.status_code,
+                response.text,
+            )
             if response.status_code in (401, 403):
                 raise HTTPException(
                     status_code=500, detail="Konfigurasi API Key OCR tidak valid."
@@ -694,8 +882,8 @@ def extract_receipt(file: UploadFile = File(...)):
 
     except HTTPException:
         raise
-    except Exception as e:
-        print(f"Exception di AI Engine: {str(e)}")
+    except Exception:
+        logger.exception("Exception tak tertangani di AI engine")
         raise HTTPException(
-            status_code=500, detail=f"Terjadi kesalahan internal server: {str(e)}"
+            status_code=500, detail="Terjadi kesalahan internal server."
         )

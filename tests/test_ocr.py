@@ -5,6 +5,7 @@ from main import app
 
 client = TestClient(app)
 
+
 def test_extract_receipt_success(mocker):
     # Mock the requests.post to NVIDIA NIM
     mock_response = mocker.Mock()
@@ -19,30 +20,38 @@ def test_extract_receipt_success(mocker):
         ]
     }
     mocker.patch("requests.post", return_value=mock_response)
-    
+
     # Upload a dummy image
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")}
+        files={
+            "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")
+        },
     )
-    
+
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "success"
     assert data["data"]["items"][0]["item"] == "Coffee"
     assert data["data"]["items"][0]["price"] == 20000.0
 
+
 def test_extract_receipt_timeout(mocker):
     # Mock requests.post to raise a Timeout exception
-    mocker.patch("requests.post", side_effect=requests.exceptions.Timeout("Connection timed out"))
-    
+    mocker.patch(
+        "requests.post", side_effect=requests.exceptions.Timeout("Connection timed out")
+    )
+
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")}
+        files={
+            "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")
+        },
     )
-    
+
     assert response.status_code == 502
     assert "timeout" in response.json()["detail"].lower()
+
 
 def test_extract_receipt_nvidia_429(mocker):
     # Mock 429 Too Many Requests
@@ -50,35 +59,34 @@ def test_extract_receipt_nvidia_429(mocker):
     mock_response.status_code = 429
     mock_response.text = "Too Many Requests"
     mocker.patch("requests.post", return_value=mock_response)
-    
+
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")}
+        files={
+            "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")
+        },
     )
-    
+
     assert response.status_code == 503
     assert "sibuk" in response.json()["detail"].lower()
+
 
 def test_extract_receipt_unreadable(mocker):
     # Mock the response to return no items, triggering the fallback failure
     mock_response = mocker.Mock()
     mock_response.status_code = 200
     mock_response.json.return_value = {
-        "choices": [
-            {
-                "message": {
-                    "content": '{"items": [], "total_amount": 0}'
-                }
-            }
-        ]
+        "choices": [{"message": {"content": '{"items": [], "total_amount": 0}'}}]
     }
     mocker.patch("requests.post", return_value=mock_response)
-    
+
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")}
+        files={
+            "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")
+        },
     )
-    
+
     assert response.status_code == 400
     assert "tidak terbaca jelas" in response.json()["detail"].lower()
 
@@ -87,18 +95,17 @@ def test_extract_receipt_rejects_oversized_file(mocker):
     mock_post = mocker.patch("requests.post")
     oversized = b"x" * (10 * 1024 * 1024 + 1)
     response = client.post(
-        "/extract-receipt",
-        files={"file": ("big.jpg", oversized, "image/jpeg")}
+        "/extract-receipt", files={"file": ("big.jpg", oversized, "image/jpeg")}
     )
     assert response.status_code == 413
     assert "melebihi batas" in response.json()["detail"].lower()
     mock_post.assert_not_called()
 
+
 def test_extract_receipt_rejects_empty_file(mocker):
     mock_post = mocker.patch("requests.post")
     response = client.post(
-        "/extract-receipt",
-        files={"file": ("empty.jpg", b"", "image/jpeg")}
+        "/extract-receipt", files={"file": ("empty.jpg", b"", "image/jpeg")}
     )
     assert response.status_code == 400
     assert "kosong" in response.json()["detail"].lower()
@@ -109,8 +116,7 @@ def test_extract_receipt_rejects_empty_file(mocker):
 def test_extract_receipt_rejects_non_image_uploads(mocker, content_type):
     mock_post = mocker.patch("requests.post")
     response = client.post(
-        "/extract-receipt",
-        files={"file": ("test.bin", b"not an image", content_type)}
+        "/extract-receipt", files={"file": ("test.bin", b"not an image", content_type)}
     )
     assert response.status_code == 415
     assert "tidak didukung" in response.json()["detail"].lower()
@@ -125,11 +131,14 @@ def test_extract_receipt_invalid_nvidia_shape_returns_502(mocker):
 
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")}
+        files={
+            "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")
+        },
     )
 
     assert response.status_code == 502
     assert "tidak valid" in response.json()["detail"].lower()
+
 
 def test_extract_receipt_non_json_nvidia_body_returns_502(mocker):
     mock_response = mocker.Mock()
@@ -139,7 +148,9 @@ def test_extract_receipt_non_json_nvidia_body_returns_502(mocker):
 
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")}
+        files={
+            "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")
+        },
     )
 
     assert response.status_code == 502
@@ -152,24 +163,30 @@ def test_extract_receipt_rejects_bytes_that_are_not_an_image(mocker):
     mock_post = mocker.patch("requests.post")
     response = client.post(
         "/extract-receipt",
-        files={"file": ("test.jpg", b"this is plain text, not a jpeg", "image/jpeg")}
+        files={"file": ("test.jpg", b"this is plain text, not a jpeg", "image/jpeg")},
     )
     assert response.status_code == 415
     assert "tidak didukung" in response.json()["detail"].lower()
     mock_post.assert_not_called()
 
+
 def test_extract_receipt_accepts_png_magic_bytes(mocker):
     mock_response = mocker.Mock()
     mock_response.status_code = 200
     mock_response.json.return_value = {
-        "choices": [{"message": {"content": '{"merchant_name": "Toko", "items": [{"item": "Kopi", "quantity": 1, "price": 10000}], "total_amount": 10000}'}}]
+        "choices": [
+            {
+                "message": {
+                    "content": '{"merchant_name": "Toko", "items": [{"item": "Kopi", "quantity": 1, "price": 10000}], "total_amount": 10000}'
+                }
+            }
+        ]
     }
     mocker.patch("requests.post", return_value=mock_response)
 
     png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 1024
     response = client.post(
-        "/extract-receipt",
-        files={"file": ("test.png", png_bytes, "image/png")}
+        "/extract-receipt", files={"file": ("test.png", png_bytes, "image/png")}
     )
     assert response.status_code == 200
 
@@ -178,14 +195,19 @@ def test_extract_receipt_accepts_webp_magic_bytes(mocker):
     mock_response = mocker.Mock()
     mock_response.status_code = 200
     mock_response.json.return_value = {
-        "choices": [{"message": {"content": '{"items": [{"item": "Kopi", "quantity": 1, "price": 10000}], "total_amount": 10000}'}}]
+        "choices": [
+            {
+                "message": {
+                    "content": '{"items": [{"item": "Kopi", "quantity": 1, "price": 10000}], "total_amount": 10000}'
+                }
+            }
+        ]
     }
     mocker.patch("requests.post", return_value=mock_response)
 
     webp_bytes = b"RIFF" + b"\x00\x00\x00\x00" + b"WEBP" + b"\x00" * 512
     response = client.post(
-        "/extract-receipt",
-        files={"file": ("test.webp", webp_bytes, "image/webp")}
+        "/extract-receipt", files={"file": ("test.webp", webp_bytes, "image/webp")}
     )
     assert response.status_code == 200
 
@@ -196,8 +218,146 @@ def test_extract_receipt_rejects_png_header_with_jpeg_bytes(mocker):
     # must be rejected before the upstream call.
     mock_post = mocker.patch("requests.post")
     response = client.post(
-        "/extract-receipt",
-        files={"file": ("fake.png", b"\x00" * 64, "image/png")}
+        "/extract-receipt", files={"file": ("fake.png", b"\x00" * 64, "image/png")}
     )
     assert response.status_code == 415
     mock_post.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Rate limit, auth, and error-leak regression tests
+# ---------------------------------------------------------------------------
+
+
+def _valid_ocr_mock(mocker):
+    mock_response = mocker.Mock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {
+        "choices": [
+            {
+                "message": {
+                    "content": '{"items": [{"item": "Kopi", "quantity": 1, "price": 10000}], "total_amount": 10000}'
+                }
+            }
+        ]
+    }
+    return mocker.patch("requests.post", return_value=mock_response)
+
+
+def test_extract_receipt_rate_limit_returns_429(mocker, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "OCR_RATE_LIMIT_PER_MINUTE", 2)
+    main.reset_ocr_rate_limiter()
+    try:
+        _valid_ocr_mock(mocker)
+        files = {
+            "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")
+        }
+
+        assert client.post("/extract-receipt", files=files).status_code == 200
+        assert client.post("/extract-receipt", files=files).status_code == 200
+
+        third = client.post("/extract-receipt", files=files)
+        assert third.status_code == 429
+        assert "terlalu banyak" in third.json()["detail"].lower()
+    finally:
+        main.reset_ocr_rate_limiter()
+
+
+def test_ocr_rate_limit_ignores_spoofed_xff_without_trust_proxy(mocker, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "OCR_RATE_LIMIT_PER_MINUTE", 1)
+    monkeypatch.setattr(main, "AI_ENGINE_TRUST_PROXY", False)
+    main.reset_ocr_rate_limiter()
+    try:
+        _valid_ocr_mock(mocker)
+        files = {
+            "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")
+        }
+
+        # All requests share the socket-peer bucket: a rotated spoofed
+        # X-Forwarded-For must not buy a fresh quota.
+        assert (
+            client.post(
+                "/extract-receipt", files=files, headers={"X-Forwarded-For": "1.1.1.1"}
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/extract-receipt", files=files, headers={"X-Forwarded-For": "2.2.2.2"}
+            ).status_code
+            == 429
+        )
+    finally:
+        main.reset_ocr_rate_limiter()
+
+
+def test_ocr_rate_limit_uses_xff_when_trust_proxy_enabled(mocker, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "OCR_RATE_LIMIT_PER_MINUTE", 1)
+    monkeypatch.setattr(main, "AI_ENGINE_TRUST_PROXY", True)
+    main.reset_ocr_rate_limiter()
+    try:
+        _valid_ocr_mock(mocker)
+        files = {
+            "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")
+        }
+
+        # The leftmost XFF entry is the client; distinct clients get
+        # independent buckets and a repeat of the first is limited.
+        assert (
+            client.post(
+                "/extract-receipt",
+                files=files,
+                headers={"X-Forwarded-For": "1.1.1.1, 10.0.0.1"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/extract-receipt", files=files, headers={"X-Forwarded-For": "2.2.2.2"}
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/extract-receipt", files=files, headers={"X-Forwarded-For": "1.1.1.1"}
+            ).status_code
+            == 429
+        )
+    finally:
+        main.reset_ocr_rate_limiter()
+
+
+def test_extract_receipt_requires_token_when_configured(mocker, monkeypatch):
+    monkeypatch.setattr("main.AI_ENGINE_TOKEN", "test-engine-token")
+    mock_post = mocker.patch("requests.post")
+
+    response = client.post(
+        "/extract-receipt",
+        files={
+            "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")
+        },
+    )
+
+    assert response.status_code == 401
+    mock_post.assert_not_called()
+
+
+def test_extract_receipt_generic_500_does_not_leak_exception(mocker):
+    marker = "SECRET-UPSTREAM-MARKER"
+    mocker.patch("requests.post", side_effect=RuntimeError(marker))
+
+    response = client.post(
+        "/extract-receipt",
+        files={
+            "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 1024, "image/jpeg")
+        },
+    )
+
+    assert response.status_code == 500
+    assert marker not in response.text
