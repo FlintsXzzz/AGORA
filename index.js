@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const axios = require('axios');
 const FormData = require('form-data');
-const { buildIdempotencyKey } = require('./receiptPayload');
+const { buildIdempotencyKey, maskPhone } = require('./receiptPayload');
 
 const SESSION_DIR = process.env.WWEBJS_SESSION_DIR || path.resolve(process.cwd(), '.wwebjs_auth');
 const AI_ENGINE_BASE_URL = process.env.AI_ENGINE_BASE_URL || 'http://ai-engine:8000';
@@ -128,9 +128,8 @@ client.on('message', async msg => {
     }
 
     if (msg.hasMedia) {
-        console.log(`\n[${new Date().toLocaleTimeString()}] Menerima pesan berisi media dari ${sender}`);
-
         const phoneNumber = sender.replace('@c.us', '');
+        console.log(`\n[${new Date().toLocaleTimeString()}] Menerima pesan berisi media dari ${maskPhone(phoneNumber)}`);
         let userData = null;
         try {
             const userResp = await axios.get(`${AI_ENGINE_BASE_URL}/users/by-whatsapp/${phoneNumber}`, { headers: AI_ENGINE_HEADERS });
@@ -145,7 +144,7 @@ client.on('message', async msg => {
             return;
         }
 
-        console.log(`✅ User diverifikasi: Tenant ID ${userData.tenant_id}, Role ${userData.role}`);
+        console.log(`✅ User diverifikasi: tenant ditemukan=${Boolean(userData.tenant_id)}, role=${userData.role ? 'set' : 'unset'}`);
 
         // Helper: kirim buffer ke AI Engine sebagai multipart/form-data
         async function sendBufferToAI(buffer, mimetype, filename) {
@@ -209,7 +208,13 @@ client.on('message', async msg => {
             console.log('➡️ Mengirim gambar ke AI Engine untuk diproses...');
             const aiData = await sendBufferToAI(buffer, media.mimetype, filename);
 
-            console.log('✅ AI Engine merespons:', aiData);
+            // Log only non-sensitive shape: full OCR payloads contain
+            // merchant/notes text that should not end up in logs.
+            const ocrData = (aiData && aiData.data) || {};
+            const ocrItems = Array.isArray(ocrData.items) ? ocrData.items : [];
+            const ocrFields = ['merchant_name', 'total_amount', 'currency', 'category', 'transaction_date', 'payment_method']
+                .filter((key) => ocrData[key] !== undefined && ocrData[key] !== null);
+            console.log('✅ AI Engine merespons:', { status: aiData && aiData.status, items: ocrItems.length, usableFields: ocrFields.length });
 
             const parsedReceipt = parseReceiptPayload(aiData.data);
             const saveTransactionPayload = {
@@ -227,8 +232,8 @@ client.on('message', async msg => {
             const idempotencyKey = buildIdempotencyKey(messageId, phoneNumber);
             const saveResp = await saveTransactionToStore(saveTransactionPayload, idempotencyKey);
 
-            console.log('✅ Transaksi berhasil disimpan:', saveResp);
             const transactionId = saveResp?.transaction?.transaction_id || saveResp?.transaction_id || 'unknown';
+            console.log('✅ Transaksi berhasil disimpan:', transactionId);
 
             await safeReply(msg, `✅ Berhasil diproses AI Engine.\nFile terdeteksi: ${aiData.filename || filename}\nStatus: ${aiData.status || 'ok'}\nTransaksi tersimpan dengan ID: ${transactionId}`);
         } catch (error) {

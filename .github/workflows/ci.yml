@@ -46,6 +46,15 @@ jobs:
       - name: Build AI Engine image
         run: docker build -f Dockerfile.ai-engine -t agora-ai-engine:ci .
 
+  docker-build-gateway:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Build only (no push): proves the gateway image still builds on
+      # node:22-slim with the chromium apt deps and non-root USER.
+      - name: Build gateway image
+        run: docker build -f Dockerfile -t agora-gateway:ci .
+
   node-audit:
     runs-on: ubuntu-latest
     steps:

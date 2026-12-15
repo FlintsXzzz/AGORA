@@ -114,3 +114,44 @@ def test_normalize_items_line_total_single_quantity_unchanged():
         {"items": [{"item": "Roti", "quantity": 1, "line_total_net": 8000}]}
     )
     assert items[0].price == 8000.0
+
+
+def test_docs_endpoints_disabled_when_token_configured():
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ)
+    env.update(
+        {
+            "DATABASE_URL": "sqlite:///:memory:",
+            "NVIDIA_API_KEY": "dummy-key-for-testing",
+            "AI_ENGINE_TOKEN": "secret-token",
+        }
+    )
+    env.pop("AI_ENGINE_ALLOW_INSECURE", None)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import main; print(main.app.docs_url, main.app.redoc_url, main.app.openapi_url)",
+        ],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "None None None"
+
+
+def test_docs_endpoints_available_in_dev_mode():
+    from main import app
+
+    assert app.docs_url == "/docs"
+    assert app.redoc_url == "/redoc"
+    assert app.openapi_url == "/openapi.json"

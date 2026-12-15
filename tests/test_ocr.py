@@ -380,3 +380,112 @@ def test_validate_ocr_output_drops_unknown_fields():
     assert "evil" not in result
     assert result["merchant_name"] == "Toko"
     assert result["items"] == [{"item": "Kopi", "quantity": 1, "price": 10000}]
+
+
+# ---------------------------------------------------------------------------
+# Derived MIME, OCR concurrency cap, bounded limiter state, log sanitizing
+# ---------------------------------------------------------------------------
+
+
+def test_extract_receipt_derives_mime_from_magic_bytes(mocker):
+    mock_post = _valid_ocr_mock(mocker)
+
+    # Declared image/jpeg, but the bytes are a GIF: the data-URL must use
+    # the derived type, never the client-supplied header.
+    gif_bytes = b"GIF89a" + b"\x00" * 64
+    response = client.post(
+        "/extract-receipt", files={"file": ("receipt.jpg", gif_bytes, "image/jpeg")}
+    )
+
+    assert response.status_code == 200
+    sent_payload = mock_post.call_args.kwargs["json"]
+    data_url = sent_payload["messages"][0]["content"][1]["image_url"]["url"]
+    assert data_url.startswith("data:image/gif;base64,")
+
+
+def test_extract_receipt_returns_503_when_ocr_slots_exhausted(mocker, monkeypatch):
+    import threading
+
+    import main
+
+    semaphore = threading.BoundedSemaphore(1)
+    assert semaphore.acquire(blocking=False)
+    monkeypatch.setattr(main, "_ocr_semaphore", semaphore)
+    mock_post = mocker.patch("requests.post")
+    try:
+        response = client.post(
+            "/extract-receipt",
+            files={
+                "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 16, "image/jpeg")
+            },
+        )
+    finally:
+        semaphore.release()
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "OCR busy"
+    mock_post.assert_not_called()
+
+
+def test_ocr_slot_releases_after_use():
+    import main
+
+    with main._ocr_slot():
+        pass
+    # A leaked slot would raise 503 on the next acquire once exhausted;
+    # re-entering proves release ran.
+    with main._ocr_slot():
+        pass
+
+
+def test_rate_limit_state_bounded_under_spoofed_xff(mocker, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main, "OCR_RATE_LIMIT_PER_MINUTE", 1)
+    monkeypatch.setattr(main, "AI_ENGINE_TRUST_PROXY", True)
+    monkeypatch.setattr(main, "_RATE_STATE_MAX_ENTRIES", 3)
+    main.reset_ocr_rate_limiter()
+    try:
+        _valid_ocr_mock(mocker)
+        files = {
+            "file": ("test.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 16, "image/jpeg")
+        }
+        for index in range(8):
+            response = client.post(
+                "/extract-receipt",
+                files=files,
+                headers={"X-Forwarded-For": f"10.0.0.{index}"},
+            )
+            assert response.status_code == 200
+        assert len(main._rate_state) <= 3
+    finally:
+        main.reset_ocr_rate_limiter()
+
+
+def test_ocr_filename_log_sanitizes_newlines(mocker, caplog):
+    import logging
+
+    _valid_ocr_mock(mocker)
+    caplog.set_level(logging.INFO, logger="agora.ai_engine")
+
+    response = client.post(
+        "/extract-receipt",
+        files={
+            "file": (
+                "evil\r\nINJECTED: fake log line.jpg",
+                b"\xff\xd8\xff\xe0" + b"\x00" * 16,
+                "image/jpeg",
+            )
+        },
+    )
+
+    assert response.status_code == 200
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "Meneruskan task OCR" in record.getMessage()
+    ]
+    assert messages
+    assert "\r" not in messages[0]
+    assert "\n" not in messages[0]
+    assert "INJECTED" in messages[0]

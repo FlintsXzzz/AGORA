@@ -4,7 +4,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { normalizeReceiptItems, parseReceiptPayload, buildIdempotencyKey, isSessionError, safeReply } = require('../receiptPayload');
+const { normalizeReceiptItems, parseReceiptPayload, buildIdempotencyKey, isSessionError, safeReply, maskPhone } = require('../receiptPayload');
 
 test('normalizeReceiptItems maps array payloads with fallbacks', () => {
     const items = normalizeReceiptItems([
@@ -75,6 +75,23 @@ test('buildIdempotencyKey differs for distinct messages', () => {
     const one = buildIdempotencyKey('false_628123@c.us_AAAA', '628123');
     const two = buildIdempotencyKey('false_628123@c.us_BBBB', '628123');
     assert.notEqual(one, two);
+});
+
+test('maskPhone keeps only the last two digits', () => {
+    assert.equal(maskPhone('628123456789'), '**********89');
+    assert.equal(maskPhone('0812-3456-78'), '********78');
+    assert.equal(maskPhone('+62 812 3456 7890'), '***********90');
+});
+
+test('maskPhone handles short and non-string inputs safely', () => {
+    assert.equal(maskPhone('12'), '**');
+    assert.equal(maskPhone('1'), '*');
+    assert.equal(maskPhone(''), 'unknown');
+    assert.equal(maskPhone('no-digits'), 'unknown');
+    assert.equal(maskPhone(null), 'unknown');
+    assert.equal(maskPhone(undefined), 'unknown');
+    assert.equal(maskPhone(628123), 'unknown');
+    assert.equal(maskPhone({}), 'unknown');
 });
 
 test('isSessionError matches whatsapp session/auth failures', () => {
