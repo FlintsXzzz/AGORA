@@ -11,8 +11,8 @@ codebase) and one rule: *features are proven in the lab, then graduate to produc
 | Purpose | The shippable MVP: receipt photo → structured transaction → inventory | Experiment proving conversational-agent features (dashboard, voice, RAG) before they earn promotion |
 | WhatsApp path | Node WhatsApp **Web gateway** (`index.js`, QR session, outbound only — no public webhook) | Meta **Cloud API webhook** (public URL, `hub.verify_token` handshake) |
 | AI pipeline | Deterministic: gateway forwards media → Python AI engine (`main.py`) extracts/validates/stores | Conversational: LangGraph agent (`agent → tools → process_result`) with tool calling |
-| Input modalities | Receipt photos (OCR) | Text chat, **voice notes** (Gemini transcription), receipt photos |
-| Ambiguity handling | Extraction/validation rules in the engine; invalid data is rejected | **Clarification-first**: agent asks back (`request_clarification`) instead of guessing amounts |
+| Input modalities | Receipt photos (OCR) + one-line text (`/record-text` deterministic parser, graduated from lab patterns) | Text chat, **voice notes** (Gemini transcription), receipt photos |
+| Ambiguity handling | Extraction/validation rules in the engine; invalid data is rejected; ambiguous text gets a format hint, never a guess | **Clarification-first**: agent asks back (`request_clarification`) instead of guessing amounts |
 | Dashboard / UI | None — no user interface beyond WhatsApp itself | Per-tenant HTML dashboard + `/dashboard/summary`, `/dashboard/transactions` APIs |
 | Memory / RAG | None | pgvector RAG per tenant (learns category habits), recent-SQL fallback |
 | Tenancy | Single deployment, env-configured DB | Multi-tenant: every query scoped by `tenant_id`, users keyed by WhatsApp number |

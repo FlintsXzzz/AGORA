@@ -903,3 +903,46 @@ def test_inventory_replayed_idempotent_key_does_not_double_count(setup_test_data
 def test_list_products_unknown_tenant_404():
     response = client.get("/products", params={"tenant_id": str(uuid.uuid4())})
     assert response.status_code == 404
+
+
+def _post_record_text(setup_test_data, text):
+    return client.post(
+        "/record-text",
+        json={
+            "tenant_id": setup_test_data["tenant_id"],
+            "user_id": setup_test_data["user_id"],
+            "text": text,
+        },
+    )
+
+
+def test_record_text_beli_adds_stock(setup_test_data):
+    response = _post_record_text(setup_test_data, "Beli 2 gula @12000")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["parsed"]["type"] == "EXPENSE"
+    assert data["transaction"]["amount"] == 24000
+    assert _products_by_name(setup_test_data) == {"gula": 2.0}
+
+
+def test_record_text_jual_subtracts_stock(setup_test_data):
+    _post_purchase(setup_test_data, [{"item": "Kopi", "quantity": 5, "price": 15000}])
+    response = _post_record_text(setup_test_data, "Jual 2 kopi @15000")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["parsed"]["type"] == "INCOME"
+    assert _products_by_name(setup_test_data) == {"kopi": 3.0}
+
+
+def test_record_text_rb_suffix_amount(setup_test_data):
+    response = _post_record_text(setup_test_data, "Bayar listrik 500rb")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["transaction"]["amount"] == 500000
+    assert data["parsed"]["category"] == "Utilities"
+
+
+def test_record_text_unrecognized_format_400(setup_test_data):
+    response = _post_record_text(setup_test_data, "halo apa kabar")
+    assert response.status_code == 400
+    assert "Format tidak dikenali" in response.json()["detail"]

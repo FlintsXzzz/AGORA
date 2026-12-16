@@ -5,6 +5,7 @@ RapiKas adalah sistem manajemen operasional cerdas yang menggabungkan WhatsApp, 
 ## ✨ Fitur Utama
 
 - Menerima foto struk melalui WhatsApp
+- Mencatat dari teks WhatsApp: "Beli 2 gula @12000", "Jual kopi 15000", "Bayar listrik 500rb" (parser deterministik, ditolak jika ambigu — bukan tebakan LLM)
 - Mengekstrak data transaksi menggunakan AI/OCR
 - Menyimpan hasil pemrosesan untuk kebutuhan pencatatan operasional
 - Mengupdate stok barang per-tenant dari item struk (`GET /products`)

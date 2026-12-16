@@ -127,6 +127,45 @@ client.on('message', async msg => {
         return;
     }
 
+    // Plain-text recording: "Beli 2 gula @12000", "Jual kopi 15000".
+    // Parsed deterministically by the engine (/record-text); ambiguous
+    // text is rejected there with a format hint, never guessed.
+    if (body && !msg.hasMedia) {
+        const phoneNumber = sender.replace('@c.us', '');
+        let userData = null;
+        try {
+            const userResp = await axios.get(`${AI_ENGINE_BASE_URL}/users/by-whatsapp/${phoneNumber}`, { headers: AI_ENGINE_HEADERS });
+            userData = userResp.data;
+        } catch (err) {
+            if (err.response && err.response.status === 404) {
+                await safeReply(msg, '⚠️ Nomor Anda belum terdaftar dalam sistem. Silakan hubungi admin untuk mendaftar.');
+                return;
+            }
+            console.error('Error checking user:', err.message);
+            await safeReply(msg, '❌ Terjadi kesalahan saat memverifikasi nomor Anda.');
+            return;
+        }
+
+        try {
+            const resp = await axios.post(
+                `${AI_ENGINE_BASE_URL}/record-text`,
+                { tenant_id: userData.tenant_id, user_id: userData.user_id, text: body },
+                { headers: AI_ENGINE_HEADERS, timeout: 30000 }
+            );
+            const tx = resp.data.transaction || {};
+            const itemText = (resp.data.parsed?.items || []).map((i) => `${i.quantity}x ${i.item}`).join(', ');
+            await safeReply(msg, `✅ Tercatat: ${itemText} — Rp ${Number(tx.amount || 0).toLocaleString('id-ID')}`);
+        } catch (err) {
+            if (err.response && err.response.status === 400) {
+                await safeReply(msg, `⚠️ ${err.response.data?.detail || 'Format tidak dikenali.'}`);
+            } else {
+                console.error('Error recording text transaction:', err.message);
+                await safeReply(msg, '❌ Gagal mencatat transaksi dari teks. Silakan coba lagi atau kirim foto struk.');
+            }
+        }
+        return;
+    }
+
     if (msg.hasMedia) {
         const phoneNumber = sender.replace('@c.us', '');
         console.log(`\n[${new Date().toLocaleTimeString()}] Menerima pesan berisi media dari ${maskPhone(phoneNumber)}`);

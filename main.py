@@ -603,6 +603,8 @@ class SaveTransactionRequest(BaseModel):
     tenant_id: str
     user_id: str
     source: str = Field(default="whatsapp")
+    # EXPENSE (receipt purchase, default) or INCOME (sale via /record-text).
+    transaction_type: str = "EXPENSE"
     receipt_filename: str | None = None
     items: list[TransactionItem] | None = None
     total_amount: float | None = Field(default=None, ge=0)
@@ -807,8 +809,9 @@ def _normalize_product_name(name: str) -> str:
     return " ".join(str(name).lower().split())
 
 
-def _apply_inventory(db: Session, tenant_id, items) -> None:
-    """Add receipt item quantities to per-tenant stock.
+def _apply_inventory(db: Session, tenant_id, items, sign: int = 1) -> None:
+    """Add (sign=+1, purchase) or subtract (sign=-1, sale) quantities
+    to per-tenant stock.
 
     Runs inside the caller's transaction: if the transaction commit
     fails (e.g. a losing idempotency race), the stock changes roll
@@ -835,7 +838,7 @@ def _apply_inventory(db: Session, tenant_id, items) -> None:
                 stock_qty=0,
             )
             db.add(product)
-        product.stock_qty = float(product.stock_qty or 0) + float(item.quantity)
+        product.stock_qty = float(product.stock_qty or 0) + sign * float(item.quantity)
 
 
 @app.post("/transactions")
@@ -853,6 +856,14 @@ def save_transaction(
             raise HTTPException(
                 status_code=400, detail="tenant_id atau user_id tidak valid."
             )
+
+        txn_type_raw = (payload.transaction_type or "EXPENSE").upper()
+        if txn_type_raw not in ("INCOME", "EXPENSE"):
+            raise HTTPException(
+                status_code=400,
+                detail="transaction_type harus INCOME atau EXPENSE.",
+            )
+        txn_type = models.TransactionTypeEnum(txn_type_raw)
 
         tenant = db.query(models.Tenant).filter(models.Tenant.id == tenant_id).first()
         if not tenant:
@@ -924,7 +935,7 @@ def save_transaction(
         new_transaction = models.Transaction(
             tenant_id=tenant.id,
             recorded_by=user.id,
-            type=models.TransactionTypeEnum.EXPENSE,
+            type=txn_type,
             amount=total_amount,
             category=payload.category
             or receipt_data.get("category")
@@ -936,7 +947,7 @@ def save_transaction(
         )
 
         db.add(new_transaction)
-        _apply_inventory(db, tenant.id, normalized_items)
+        _apply_inventory(db, tenant.id, normalized_items, sign=-1 if txn_type == models.TransactionTypeEnum.INCOME else 1)
         try:
             db.commit()
         except IntegrityError:
@@ -979,6 +990,132 @@ def save_transaction(
             status_code=500,
             detail="Terjadi kesalahan internal saat menyimpan transaksi.",
         )
+
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Simple text recording (graduated from rapikas-agent's parser patterns)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _parse_money_token(token: str) -> float | None:
+    """Parse an Indonesian money token, handling rb/ribu/k and jt/juta."""
+    cleaned = str(token).strip().lower()
+    multiplier = 1.0
+    for suffix, mult in (("juta", 1_000_000.0), ("jt", 1_000_000.0), ("ribu", 1000.0), ("rb", 1000.0), ("k", 1000.0)):
+        if cleaned.endswith(suffix):
+            multiplier = mult
+            cleaned = cleaned[: -len(suffix)].strip()
+            break
+    value = normalize_numeric_token(cleaned)
+    return value * multiplier if value is not None else None
+
+
+# "2 kopi @15000" / "kopi 2 x 15000" / "listrik 500rb" (quantity defaults to 1)
+_TEXT_QTY_FIRST = re.compile(r"^(\d+)\s*(?:x|pcs|unit)?\s+(.+?)\s*(?:x|@|\*)\s*(\S+)$", re.IGNORECASE)
+_TEXT_QTY_MIDDLE = re.compile(r"^(.+?)\s+(\d+)\s*(?:x|@|\*)\s*(\S+)$", re.IGNORECASE)
+_TEXT_NAME_AMOUNT = re.compile(r"^(.+?)\s+(\S+)$")
+_TEXT_CATEGORY_HINTS = (
+    ("Food", ("kopi", "makan", "nasi", "minum", "susu", "roti")),
+    ("Utilities", ("listrik", "air", "pulsa", "kuota", "internet")),
+    ("Supplies", ("gula", "beras", "bahan", "semen", "kertas")),
+)
+
+
+def parse_simple_text_transaction(text: str) -> dict | None:
+    """Parse one-line WhatsApp text into {type, items, category} or None."""
+    cleaned = " ".join(str(text or "").split()).strip(" .!")
+    if not cleaned:
+        return None
+
+    txn_type = models.TransactionTypeEnum.EXPENSE
+    match_verb = re.match(r"^(jual|beli|bayar|catat)\s+", cleaned, re.IGNORECASE)
+    if match_verb:
+        if match_verb.group(1).lower() == "jual":
+            txn_type = models.TransactionTypeEnum.INCOME
+        cleaned = cleaned[match_verb.end():]
+
+    name = qty = price = None
+    m = _TEXT_QTY_FIRST.match(cleaned) or _TEXT_QTY_MIDDLE.match(cleaned)
+    if m:
+        if m.re is _TEXT_QTY_FIRST:
+            qty, name, price_token = int(m.group(1)), m.group(2), m.group(3)
+        else:
+            name, qty, price_token = m.group(1), int(m.group(2)), m.group(3)
+        price = _parse_money_token(price_token)
+    else:
+        m = _TEXT_NAME_AMOUNT.match(cleaned)
+        if not m:
+            return None
+        name, price = m.group(1), _parse_money_token(m.group(2))
+        qty = 1
+
+    name = " ".join(str(name or "").strip().split())
+    if price is None or price <= 0 or qty is None or qty < 1 or len(name) < 2:
+        return None
+    if not any(ch.isalpha() for ch in name):
+        return None
+
+    lowered = name.lower()
+    category = "Uncategorized"
+    for label, keywords in _TEXT_CATEGORY_HINTS:
+        if any(word in lowered for word in keywords):
+            category = label
+            break
+
+    return {
+        "type": txn_type,
+        "items": [TransactionItem(item=name, quantity=qty, price=price)],
+        "category": category,
+    }
+
+
+class RecordTextRequest(BaseModel):
+    tenant_id: str
+    user_id: str
+    text: str = Field(..., min_length=3, max_length=1000)
+
+
+@app.post("/record-text")
+def record_text_transaction(
+    payload: RecordTextRequest,
+    db: Session = Depends(get_db),
+    _token: None = Depends(require_engine_token),
+):
+    """Record a transaction from one plain WhatsApp text line.
+
+    Deliberately deterministic (no LLM): patterns like
+    "Beli 2 gula @12000", "Jual kopi 15000", "Bayar listrik 500rb".
+    Ambiguous text is rejected with a format hint instead of guessed.
+    """
+    parsed = parse_simple_text_transaction(payload.text)
+    if parsed is None:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Format tidak dikenali. Contoh: 'Beli 2 gula @12000' "
+                "atau 'Jual kopi susu 15000'."
+            ),
+        )
+    items = parsed["items"]
+    request = SaveTransactionRequest(
+        tenant_id=payload.tenant_id,
+        user_id=payload.user_id,
+        source="whatsapp-text",
+        items=items,
+        total_amount=sum(i.price * i.quantity for i in items),
+        category=parsed["category"],
+        transaction_type=parsed["type"].value,
+        notes=f"via text: {payload.text}",
+    )
+    result = save_transaction(request, db, idempotency_key=None, _token=None)
+    return {
+        **result,
+        "parsed": {
+            "type": parsed["type"].value,
+            "category": parsed["category"],
+            "items": [i.model_dump() for i in items],
+        },
+    }
 
 
 @app.get("/products")
