@@ -23,6 +23,10 @@ RapiKas terdiri dari dua komponen utama:
    - Menggunakan model vision/multimodal dari NVIDIA melalui API
    - Menghasilkan payload data transaksi yang terstruktur
 
+## 🧪 vs RapiKas Agent (lab)
+
+Repo ini adalah **jalur produksi**: WhatsApp Web gateway + AI engine yang deterministik (foto nota → ekstrak → validasi → simpan), tanpa UI dashboard dan tanpa mode percakapan. **RapiKas Agent** (`FlintsXzzz/rapikas-agent`) adalah lab eksperimen terpisah — agent percakapan LangGraph, voice note, dashboard web, dan RAG — tempat fitur dibuktikan dulu sebelum dipromosikan ke sini. Aturan dan tabel perbedaan lengkap: [`docs/differentiation.md`](docs/differentiation.md).
+
 ## ✅ Prasyarat
 
 Pastikan perangkat Anda memiliki:
