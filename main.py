@@ -803,6 +803,41 @@ def _transaction_response(transaction: "models.Transaction") -> dict:
     }
 
 
+def _normalize_product_name(name: str) -> str:
+    return " ".join(str(name).lower().split())
+
+
+def _apply_inventory(db: Session, tenant_id, items) -> None:
+    """Add receipt item quantities to per-tenant stock.
+
+    Runs inside the caller's transaction: if the transaction commit
+    fails (e.g. a losing idempotency race), the stock changes roll
+    back with it instead of double-counting.
+    """
+    for item in items:
+        normalized = _normalize_product_name(item.item)
+        if not normalized:
+            continue
+        product = (
+            db.query(models.Product)
+            .filter(
+                models.Product.tenant_id == tenant_id,
+                models.Product.normalized_name == normalized,
+            )
+            .first()
+        )
+        if product is None:
+            product = models.Product(
+                tenant_id=tenant_id,
+                name=str(item.item).strip(),
+                normalized_name=normalized,
+                unit=getattr(item, "unit", None) or "pcs",
+                stock_qty=0,
+            )
+            db.add(product)
+        product.stock_qty = float(product.stock_qty or 0) + float(item.quantity)
+
+
 @app.post("/transactions")
 def save_transaction(
     payload: SaveTransactionRequest,
@@ -901,6 +936,7 @@ def save_transaction(
         )
 
         db.add(new_transaction)
+        _apply_inventory(db, tenant.id, normalized_items)
         try:
             db.commit()
         except IntegrityError:
@@ -943,6 +979,44 @@ def save_transaction(
             status_code=500,
             detail="Terjadi kesalahan internal saat menyimpan transaksi.",
         )
+
+
+@app.get("/products")
+def list_products(
+    tenant_id: str,
+    db: Session = Depends(get_db),
+    _token: None = Depends(require_engine_token),
+):
+    try:
+        tenant_uuid = uuid.UUID(tenant_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="tenant_id tidak valid.")
+
+    tenant = db.query(models.Tenant).filter(models.Tenant.id == tenant_uuid).first()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant tidak ditemukan.")
+
+    products = (
+        db.query(models.Product)
+        .filter(models.Product.tenant_id == tenant.id)
+        .order_by(models.Product.normalized_name)
+        .all()
+    )
+    return {
+        "tenant_id": str(tenant.id),
+        "products": [
+            {
+                "id": str(product.id),
+                "name": product.name,
+                "unit": product.unit,
+                "stock_qty": float(product.stock_qty or 0),
+                "updated_at": product.updated_at.isoformat()
+                if product.updated_at
+                else None,
+            }
+            for product in products
+        ],
+    }
 
 
 @app.post("/extract-receipt")

@@ -36,6 +36,7 @@ class Tenant(Base):
 
     users = relationship("User", back_populates="tenant")
     transactions = relationship("Transaction", back_populates="tenant")
+    products = relationship("Product", back_populates="tenant")
 
 
 class User(Base):
@@ -88,3 +89,41 @@ class Transaction(Base):
 
     tenant = relationship("Tenant", back_populates="transactions")
     recorded_by_user = relationship("User", back_populates="transactions")
+
+
+class Product(Base):
+    """One stock line per receipt item name, per tenant.
+
+    Receipt purchases (the only transaction type the engine records)
+    add their quantities here. Matching is by ``normalized_name``
+    (lower-cased, whitespace-collapsed item name) so "Kopi" and
+    "KOPI" accumulate onto the same row.
+    """
+
+    __tablename__ = "products"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "normalized_name",
+            name="uq_products_tenant_normalized_name",
+        ),
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(
+        UUID(as_uuid=True), ForeignKey("tenants.id"), nullable=False, index=True
+    )
+    name = Column(String, nullable=False)
+    normalized_name = Column(String, nullable=False)
+    unit = Column(String, nullable=False, default="pcs")
+    stock_qty = Column(Numeric, nullable=False, default=0)
+    created_at = Column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    tenant = relationship("Tenant", back_populates="products")

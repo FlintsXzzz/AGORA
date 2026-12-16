@@ -844,3 +844,62 @@ def test_idempotency_integrity_error_hash_mismatch_conflicts(
     assert error is not None
     assert error.status_code == 409
     assert "payload berbeda" in error.detail
+
+
+def _post_purchase(setup_test_data, items):
+    payload = {
+        "tenant_id": setup_test_data["tenant_id"],
+        "user_id": setup_test_data["user_id"],
+        "source": "whatsapp",
+        "items": items,
+    }
+    response = client.post("/transactions", json=payload)
+    assert response.status_code == 200
+    return response
+
+
+def _products_by_name(setup_test_data):
+    response = client.get(
+        "/products", params={"tenant_id": setup_test_data["tenant_id"]}
+    )
+    assert response.status_code == 200
+    return {p["name"].lower(): p["stock_qty"] for p in response.json()["products"]}
+
+
+def test_inventory_stock_increases_on_receipt_purchase(setup_test_data):
+    _post_purchase(
+        setup_test_data,
+        [
+            {"item": "Kopi", "quantity": 2, "price": 15000},
+            {"item": "Gula", "quantity": 1, "price": 12000},
+        ],
+    )
+    stock = _products_by_name(setup_test_data)
+    assert stock == {"kopi": 2.0, "gula": 1.0}
+
+
+def test_inventory_accumulates_same_item_case_insensitive(setup_test_data):
+    _post_purchase(setup_test_data, [{"item": "Kopi", "quantity": 2, "price": 15000}])
+    _post_purchase(setup_test_data, [{"item": "KOPI", "quantity": 3, "price": 15000}])
+    stock = _products_by_name(setup_test_data)
+    assert stock == {"kopi": 5.0}
+
+
+def test_inventory_replayed_idempotent_key_does_not_double_count(setup_test_data):
+    payload = {
+        "tenant_id": setup_test_data["tenant_id"],
+        "user_id": setup_test_data["user_id"],
+        "source": "whatsapp",
+        "items": [{"item": "Kopi", "quantity": 2, "price": 15000}],
+    }
+    headers = {"Idempotency-Key": "stock-replay-1"}
+    first = client.post("/transactions", json=payload, headers=headers)
+    second = client.post("/transactions", json=payload, headers=headers)
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert _products_by_name(setup_test_data) == {"kopi": 2.0}
+
+
+def test_list_products_unknown_tenant_404():
+    response = client.get("/products", params={"tenant_id": str(uuid.uuid4())})
+    assert response.status_code == 404
