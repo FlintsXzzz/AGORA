@@ -33,3 +33,6 @@ nemotron-ocr-v2/
 *.db-shm
 .DS_Store
 build/
+
+# Coverage reports
+.coverage
