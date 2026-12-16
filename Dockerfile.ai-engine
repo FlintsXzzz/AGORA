@@ -4,8 +4,8 @@ WORKDIR /app
 ENV PYTHONPATH=/app
 
 # Hashed lock generated with `uv pip compile --generate-hashes
-# --python-version 3.11 agora_requirements.txt` (matches this base image).
-COPY agora_requirements.txt requirements.lock ./
+# --python-version 3.11 requirements.txt` (matches this base image).
+COPY requirements.txt requirements.lock ./
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 
 # Copy entire source code

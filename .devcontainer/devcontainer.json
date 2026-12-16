@@ -1,5 +1,5 @@
 {
-  "name": "AGORA",
+  "name": "RapiKas",
   "image": "mcr.microsoft.com/devcontainers/universal:2",
   "features": {
     "ghcr.io/devcontainers/features/git:1": {},
@@ -22,7 +22,7 @@
       }
     }
   },
-  "postCreateCommand": "pip install -r agora_requirements.txt",
+  "postCreateCommand": "pip install -r requirements.txt",
   "remoteUser": "codespace",
   "forwardPorts": [3000, 8000],
   "portsAttributes": {

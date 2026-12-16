@@ -466,7 +466,7 @@ def test_ocr_filename_log_sanitizes_newlines(mocker, caplog):
     import logging
 
     _valid_ocr_mock(mocker)
-    caplog.set_level(logging.INFO, logger="agora.ai_engine")
+    caplog.set_level(logging.INFO, logger="rapikas.ai_engine")
 
     response = client.post(
         "/extract-receipt",

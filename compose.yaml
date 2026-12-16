@@ -1,5 +1,5 @@
 services:
-  agora:
+  rapikas:
     build:
       context: .
       dockerfile: Dockerfile
@@ -26,7 +26,7 @@ services:
     env_file:
       - ./.env
     environment:
-      AGORA_STORAGE_DIR: /app/storage
+      RAPIKAS_STORAGE_DIR: /app/storage
       # The engine builds its DSN from these parts (database.py) with
       # percent-encoding, so a password containing @ : / cannot corrupt
       # the URL. DATABASE_URL would override them verbatim if set.
@@ -44,7 +44,7 @@ services:
       # publish it on all interfaces.
       - "127.0.0.1:8000:8000"
     volumes:
-      - agora-storage:/app/storage
+      - rapikas-storage:/app/storage
     depends_on:
       - postgres
     restart: unless-stopped
@@ -60,10 +60,10 @@ services:
       # tooling; never expose it on all interfaces.
       - "127.0.0.1:5432:5432"
     volumes:
-      - agora-postgres-data:/var/lib/postgresql/data
+      - rapikas-postgres-data:/var/lib/postgresql/data
     restart: unless-stopped
 
-  agora-debug:
+  rapikas-debug:
     build:
       context: .
       dockerfile: Dockerfile
@@ -86,5 +86,5 @@ services:
       - debug
 
 volumes:
-  agora-storage:
-  agora-postgres-data:
+  rapikas-storage:
+  rapikas-postgres-data:

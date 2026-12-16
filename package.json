@@ -1,7 +1,7 @@
 {
-  "name": "agora",
+  "name": "rapikas",
   "version": "1.0.0",
-  "description": "AGORA WhatsApp gateway and AI workflow",
+  "description": "RapiKas WhatsApp gateway and AI workflow",
   "main": "index.js",
   "private": true,
   "scripts": {

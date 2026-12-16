@@ -1,6 +1,6 @@
-# AGORA (Automated Goods & Operations Recording Agent) 🛒🤖
+# RapiKas — Asisten Kas WhatsApp untuk UMKM 🛒🤖
 
-AGORA adalah sistem manajemen operasional cerdas yang menggabungkan WhatsApp, OCR, dan AI untuk membantu UMKM menangani pencatatan transaksi dan pengelolaan barang secara lebih efisien. Proyek ini dikembangkan sebagai solusi MVP untuk otomatisasi pemrosesan struk dan ekstraksi data terstruktur.
+RapiKas adalah sistem manajemen operasional cerdas yang menggabungkan WhatsApp, OCR, dan AI untuk membantu UMKM menangani pencatatan transaksi dan pengelolaan barang secara lebih efisien. Proyek ini dikembangkan sebagai solusi MVP untuk otomatisasi pemrosesan struk dan ekstraksi data terstruktur.
 
 ## ✨ Fitur Utama
 
@@ -11,7 +11,7 @@ AGORA adalah sistem manajemen operasional cerdas yang menggabungkan WhatsApp, OC
 
 ## 🏗️ Arsitektur Sistem
 
-AGORA terdiri dari dua komponen utama:
+RapiKas terdiri dari dua komponen utama:
 
 1. **WhatsApp Gateway (Node.js)**
    - Menangani koneksi ke WhatsApp
@@ -37,8 +37,8 @@ Pastikan perangkat Anda memiliki:
 ### 1. Clone repository
 
 ```bash
-git clone https://github.com/FlintsXzzz/AGORA
-cd AGORA
+git clone https://github.com/FlintsXzzz/rapikas
+cd rapikas
 ```
 
 ### 2. Instal dependensi Node.js
@@ -50,7 +50,7 @@ npm install
 ### 3. Instal dependensi Python
 
 ```bash
-pip install -r agora_requirements.txt
+pip install -r requirements.txt
 ```
 
 ### 4. Siapkan environment variable
@@ -59,7 +59,7 @@ Buat file `.env` pada direktori proyek atau sesuaikan environment Anda dengan va
 
 ```env
 NVIDIA_API_KEY=your_api_key_here
-AGORA_STORAGE_DIR=./storage
+RAPIKAS_STORAGE_DIR=./storage
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/agora
 ```
 
@@ -110,7 +110,7 @@ docker compose up --build
 - `main.py` — API AI Engine
 - `Dockerfile` — image container untuk aplikasi Node.js
 - `compose.yaml` — konfigurasi layanan Docker
-- `agora_requirements.txt` — dependency Python
+- `requirements.txt` — dependency Python
 - `package.json` — dependency Node.js
 
 ## 🔐 Catatan Keamanan

@@ -23,7 +23,7 @@ fs.mkdirSync(SESSION_DIR, { recursive: true });
 
 const { parseReceiptPayload, isSessionError, safeReply } = require('./receiptPayload');
 
-console.log('🔄 Menginisialisasi sistem AGORA WhatsApp Gateway...');
+console.log('🔄 Menginisialisasi sistem RapiKas WhatsApp Gateway...');
 console.log(`📁 Menyimpan sesi WhatsApp di: ${SESSION_DIR}`);
 
 // Puppeteer/Chromium executable detection for Windows hosts (use system Chrome/Edge if available)
@@ -90,7 +90,7 @@ client.on('auth_failure', msg => {
 
 client.on('ready', () => {
     console.log('\n======================================================');
-    console.log('🤖 AGORA BOT ONLINE & SIAP DIGUNAKAN!');
+    console.log('🤖 RAPIKAS BOT ONLINE & SIAP DIGUNAKAN!');
     console.log('======================================================\n');
     console.log(`🟢 Session aktif tersimpan di: ${SESSION_DIR}`);
     console.log('Menunggu pesan masuk...');
@@ -123,7 +123,7 @@ client.on('message', async msg => {
 
     if (body === '!ping') {
         console.log(`[${new Date().toLocaleTimeString()}] Menerima perintah !ping dari ${sender}`);
-        await safeReply(msg, 'pong! 🏓 Sistem AGORA berjalan dengan baik. Silakan kirimkan foto struk Anda.');
+        await safeReply(msg, 'pong! 🏓 Sistem RapiKas berjalan dengan baik. Silakan kirimkan foto struk Anda.');
         return;
     }
 

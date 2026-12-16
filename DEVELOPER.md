@@ -1,4 +1,4 @@
-# Developer Notes — AGORA
+# Developer Notes — RapiKas
 
 ## Overview
 
@@ -20,12 +20,12 @@
 ### Python AI Engine
 
 ```bash
-python -m pip install -r agora_requirements.txt
+python -m pip install -r requirements.txt
 alembic upgrade head
 python -m uvicorn main:app --reload --port 8000
 ```
 
-Required env: `NVIDIA_API_KEY`, `DATABASE_URL`, `AGORA_STORAGE_DIR` (optional)
+Required env: `NVIDIA_API_KEY`, `DATABASE_URL`, `RAPIKAS_STORAGE_DIR` (optional)
 
 ### Node WhatsApp Gateway
 
@@ -87,7 +87,7 @@ uniqueness is enforced by
 | `NVIDIA_API_KEY` | `main.py` | **required** | Startup aborts if missing |
 | `NVIDIA_API_URL` | `main.py` | hardcoded | NVIDIA NIM chat completions endpoint (currently a constant in `main.py`) |
 | `DATABASE_URL` | `database.py` | built from `POSTGRES_*` | Full SQLAlchemy DSN; when set it is used verbatim and overrides the parts |
-| `AGORA_STORAGE_DIR` | compose | `/app/storage` | Local artifact storage |
+| `RAPIKAS_STORAGE_DIR` | compose | `/app/storage` | Local artifact storage |
 | `AI_ENGINE_BASE_URL` | `index.js` | `http://ai-engine:8000` | Gateway → engine URL |
 
 ## Trust model
@@ -151,11 +151,11 @@ current schema has no columns for them, so they are not persisted
 
 ## Dependency lock
 
-`requirements.lock` is the hashed lock of `agora_requirements.txt`
+`requirements.lock` is the hashed lock of `requirements.txt`
 (generated with `uv pip compile --generate-hashes --python-version 3.11`).
 `Dockerfile.ai-engine` installs from it with `pip --require-hashes`; the
 CI test job still installs `requirements-dev.txt` for tooling. Regenerate
-after changing `agora_requirements.txt`.
+after changing `requirements.txt`.
 
 ## CI
 
@@ -163,7 +163,7 @@ after changing `agora_requirements.txt`.
 
 ## Notes
 
-- **Storage**: `AGORA_STORAGE_DIR` dapat dipakai untuk artefak file lokal (opsional), sementara data transaksi disimpan di database melalui SQLAlchemy.
+- **Storage**: `RAPIKAS_STORAGE_DIR` dapat dipakai untuk artefak file lokal (opsional), sementara data transaksi disimpan di database melalui SQLAlchemy.
 - **Database migrations**: schema management is done with Alembic (`alembic upgrade head`) instead of `Base.metadata.create_all`.
 - **NVIDIA integration**: set `NVIDIA_API_KEY` in environment or `.env` before starting AI Engine.
 - This document is a minimal runbook; expand as needed (troubleshooting, test coverage, local mocking).

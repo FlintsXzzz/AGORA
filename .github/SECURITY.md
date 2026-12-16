@@ -12,7 +12,7 @@
 Please do not open a public issue for security problems. Use GitHub private
 vulnerability reporting:
 
-[Report a vulnerability](https://github.com/FlintsXzzz/AGORA/security/advisories/new)
+[Report a vulnerability](https://github.com/FlintsXzzz/rapikas/security/advisories/new)
 
 Include reproduction steps and impact. I aim to reply within 48 hours and
 close confirmed issues within 14 days.

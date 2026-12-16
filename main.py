@@ -31,7 +31,7 @@ from contextlib import asynccontextmanager, contextmanager
 # Memuat variabel environment
 load_dotenv()
 
-logger = logging.getLogger("agora.ai_engine")
+logger = logging.getLogger("rapikas.ai_engine")
 
 
 def _safe_log_value(value) -> str:
@@ -202,7 +202,7 @@ async def lifespan(app: FastAPI):
 # API surface is not advertised on a deployment; local dev keeps them.
 _DOCS_ENABLED = not AI_ENGINE_TOKEN
 app = FastAPI(
-    title="AGORA AI Engine",
+    title="RapiKas AI Engine",
     lifespan=lifespan,
     docs_url="/docs" if _DOCS_ENABLED else None,
     redoc_url="/redoc" if _DOCS_ENABLED else None,
@@ -736,7 +736,7 @@ def normalize_phone(number: str) -> str:
 
 @app.get("/")
 def read_root():
-    return {"message": "AGORA AI Engine is running securely."}
+    return {"message": "RapiKas AI Engine is running securely."}
 
 
 @app.get("/users/by-whatsapp/{number}")
@@ -995,7 +995,7 @@ def extract_receipt(
                     "content": [
                         {
                             "type": "text",
-                            "text": 'Anda adalah agen OCR AGORA untuk struk Indonesia. Ekstrak data dari gambar struk/nota ini dan kembalikan JSON murni yang valid. Schema wajib: {"merchant_name": string, "category": string, "transaction_date": string|null, "items": [{"item": string, "quantity": integer, "price": number}], "total_amount": number, "payment_method": string|null, "currency": "IDR"}. Aturan: 1) gunakan bahasa yang umum dipakai di struk Indonesia, 2) item harus masuk ke array items, 3) quantity harus integer, 4) price harus angka numerik tanpa simbol mata uang, 5) total_amount harus angka numerik, 6) kalau quantity tidak tersedia, gunakan 1, 7) category HARUS disimpulkan dari nama item atau toko (misal: \'Food\', \'Supplies\', \'Transport\', \'Utilities\', \'Other\'), 8) jangan tambahkan teks penjelasan apa pun sebelum atau sesudah JSON.',
+                            "text": 'Anda adalah agen OCR RapiKas untuk struk Indonesia. Ekstrak data dari gambar struk/nota ini dan kembalikan JSON murni yang valid. Schema wajib: {"merchant_name": string, "category": string, "transaction_date": string|null, "items": [{"item": string, "quantity": integer, "price": number}], "total_amount": number, "payment_method": string|null, "currency": "IDR"}. Aturan: 1) gunakan bahasa yang umum dipakai di struk Indonesia, 2) item harus masuk ke array items, 3) quantity harus integer, 4) price harus angka numerik tanpa simbol mata uang, 5) total_amount harus angka numerik, 6) kalau quantity tidak tersedia, gunakan 1, 7) category HARUS disimpulkan dari nama item atau toko (misal: \'Food\', \'Supplies\', \'Transport\', \'Utilities\', \'Other\'), 8) jangan tambahkan teks penjelasan apa pun sebelum atau sesudah JSON.',
                         },
                         {
                             "type": "image_url",
